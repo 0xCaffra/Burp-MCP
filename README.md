@@ -31,6 +31,7 @@ extension that:
 
 | Tool | Area | Purpose |
 | --- | --- | --- |
+| `mcp_info` | info | Report server state (version, bind, auth/scope, tools, Burp version, uptime) |
 | `proxy_get_history` | proxy | List history with URL regex / method / status / in-scope filters |
 | `proxy_search` | proxy | Regex-search request/response of history items |
 | `proxy_get_message` | proxy | Return the full request + response for a history id |
@@ -131,6 +132,40 @@ you can turn the bearer token off entirely:
 
 The client config shown in the tab will have no `Authorization` header — just
 paste it and you're done. The server logs still record every tool call.
+
+## Debugging the endpoint
+
+Three ways to check the server is reachable, from least invasive to most:
+
+1. **In the Burp-MCP tab** — click **Test /healthz**. It fetches the healthz
+   endpoint on localhost (even when bound to 0.0.0.0, the server also listens
+   on 127.0.0.1) and shows status + response time. If this fails, the bind
+   itself is broken — look at the Errors tab.
+
+2. **curl from the same machine:**
+
+   ```powershell
+   curl.exe http://127.0.0.1:8900/healthz
+   # → ok
+   ```
+
+3. **curl from another LAN host** (when bound to `0.0.0.0`):
+
+   ```bash
+   curl http://<burp-host>:8900/healthz
+   ```
+
+   If step 1/2 works but step 3 hangs → **Windows Firewall**, see below.
+
+Hitting the real MCP endpoint by hand (auth off):
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8900/mcp `
+  -H "Content-Type: application/json" `
+  -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}'
+```
+
+With auth on, add `-H "Authorization: Bearer <paste token>"`.
 
 ## Opening the firewall (Windows, bind 0.0.0.0)
 

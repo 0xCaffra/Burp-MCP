@@ -211,8 +211,9 @@ public final class ProxyTools {
         if (item.annotations() != null) {
             String note = item.annotations().notes();
             if (note != null && !note.isBlank()) o.addProperty("note", note);
-            if (item.annotations().highlightColor() != null) {
-                o.addProperty("highlight", item.annotations().highlightColor().name());
+            var color = item.annotations().highlightColor();
+            if (color != null && color != burp.api.montoya.core.HighlightColor.NONE) {
+                o.addProperty("highlight", color.name());
             }
         }
         return o;

@@ -17,6 +17,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
+import javax.swing.SwingWorker;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
@@ -53,6 +54,8 @@ public final class McpTab {
     private final JComboBox<String> hostCombo = new JComboBox<>(new String[]{LOCAL, ANYONE, CUSTOM});
     private final JTextField customHostField = new JTextField();
     private final JCheckBox authToggle = new JCheckBox("Require bearer token");
+    private final JLabel testResult = new JLabel(" ");
+    private volatile Config currentConfig;
 
     public McpTab(Config config, String token, ToolRegistry registry, Path tokenFile,
                   Path logFile, Consumer<String> rebindCallback, Consumer<Boolean> authCallback) {
@@ -165,8 +168,24 @@ public final class McpTab {
 
         JButton apply = new JButton("Apply (restart server)");
         apply.addActionListener(e -> applyBind());
+        JButton testBtn = new JButton("Test /healthz");
+        testBtn.setToolTipText("Fetches /healthz against the current bind. "
+                + "If this fails for 0.0.0.0, the Windows Firewall is almost certainly the cause.");
+        testBtn.addActionListener(e -> testHealthz());
+        JPanel buttonsRow = new JPanel();
+        buttonsRow.setLayout(new BoxLayout(buttonsRow, BoxLayout.X_AXIS));
+        buttonsRow.add(apply);
+        buttonsRow.add(Box.createHorizontalStrut(8));
+        buttonsRow.add(testBtn);
+        buttonsRow.add(Box.createHorizontalGlue());
+        buttonsRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
         root.add(gap(4));
-        root.add(leftAlign(apply));
+        root.add(buttonsRow);
+
+        testResult.setFont(mono(11));
+        testResult.setForeground(Color.GRAY);
+        root.add(gap(4));
+        root.add(testResult);
 
         bindWarning.setFont(bindWarning.getFont().deriveFont(Font.PLAIN, 11f));
         bindWarning.setForeground(Color.GRAY);
@@ -254,6 +273,7 @@ public final class McpTab {
     }
 
     private void applyConfigToFields(Config config) {
+        this.currentConfig = config;
         endpointField.setText(config.endpoint());
         bindField.setText(config.host() + ":" + config.port());
         authField.setText(config.authRequired() ? "bearer token REQUIRED" : "disabled (no auth)");
@@ -265,6 +285,62 @@ public final class McpTab {
                 : "Warning: anyone who can reach " + config.host() + ":" + config.port()
                         + " can call tools without a token. Use only on a trusted network.");
         authWarning.setForeground(config.authRequired() ? Color.GRAY : new Color(0xB04A00));
+    }
+
+    /** GET /healthz against the current bind, off the EDT, show the result. */
+    private void testHealthz() {
+        Config c = currentConfig;
+        if (c == null) return;
+        // For 0.0.0.0 bind we still probe localhost — the server is listening
+        // on all interfaces, so localhost reaches it. If this fails, the bind
+        // itself is wrong (not a firewall issue).
+        String probeHost = "0.0.0.0".equals(c.host()) ? "127.0.0.1" : c.host();
+        String url = "http://" + probeHost + ":" + c.port() + "/healthz";
+        testResult.setForeground(Color.GRAY);
+        testResult.setText("testing " + url + " ...");
+
+        new SwingWorker<String, Void>() {
+            long t0 = System.currentTimeMillis();
+            boolean ok = false;
+
+            @Override protected String doInBackground() {
+                try {
+                    var client = java.net.http.HttpClient.newBuilder()
+                            .connectTimeout(java.time.Duration.ofSeconds(3))
+                            .build();
+                    var req = java.net.http.HttpRequest.newBuilder()
+                            .uri(java.net.URI.create(url))
+                            .timeout(java.time.Duration.ofSeconds(3))
+                            .GET().build();
+                    var resp = client.send(req,
+                            java.net.http.HttpResponse.BodyHandlers.ofString());
+                    ok = resp.statusCode() == 200;
+                    long ms = System.currentTimeMillis() - t0;
+                    return (ok ? "OK " : "status " + resp.statusCode() + " ")
+                            + "in " + ms + "ms — body: " + resp.body().strip();
+                } catch (Exception e) {
+                    long ms = System.currentTimeMillis() - t0;
+                    return "FAIL in " + ms + "ms — " + e.getClass().getSimpleName()
+                            + ": " + e.getMessage();
+                }
+            }
+
+            @Override protected void done() {
+                try {
+                    String text = get();
+                    testResult.setForeground(ok ? new Color(0x2E7D32) : new Color(0xB04A00));
+                    testResult.setText(text);
+                    if (ok && "0.0.0.0".equals(c.host())) {
+                        // Localhost worked; remind the operator what this did NOT test.
+                        testResult.setText(text
+                                + "   (localhost only — for LAN reachability, curl from the remote host)");
+                    }
+                } catch (Exception e) {
+                    testResult.setForeground(new Color(0xB04A00));
+                    testResult.setText("FAIL — " + e.getMessage());
+                }
+            }
+        }.execute();
     }
 
     // --- helpers ------------------------------------------------------------

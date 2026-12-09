@@ -176,8 +176,14 @@ public final class McpHttpServer {
     }
 
     private static String remote(HttpExchange ex) {
-        try { return ex.getRemoteAddress().toString(); }
-        catch (Exception e) { return "unknown"; }
+        try {
+            java.net.InetSocketAddress a = ex.getRemoteAddress();
+            // InetSocketAddress.toString() prepends "/" for an unresolved hostname
+            // (e.g. "/127.0.0.1:54234"); strip it for cleaner logs.
+            return a.getAddress().getHostAddress() + ":" + a.getPort();
+        } catch (Exception e) {
+            return "unknown";
+        }
     }
 
     private record AuthResult(boolean ok, String reason, String tokenPrefix) {}

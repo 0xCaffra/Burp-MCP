@@ -11,6 +11,7 @@ import dev.caffra.burpmcp.tools.AnnotationTools;
 import dev.caffra.burpmcp.tools.CollaboratorTools;
 import dev.caffra.burpmcp.tools.ExportTools;
 import dev.caffra.burpmcp.tools.HttpTools;
+import dev.caffra.burpmcp.tools.InfoTools;
 import dev.caffra.burpmcp.tools.ProxyTools;
 import dev.caffra.burpmcp.tools.RepeaterIntruderTools;
 import dev.caffra.burpmcp.tools.ScannerTools;
@@ -44,6 +45,7 @@ public final class BurpMcpExtension implements BurpExtension {
     private Config config;
     private McpHttpServer server;
     private McpTab uiTab;
+    private long startTimeMillis;
 
     @Override
     public void initialize(MontoyaApi api) {
@@ -51,6 +53,7 @@ public final class BurpMcpExtension implements BurpExtension {
         this.burpLog = api.logging();
         this.home = TokenStore.home();
         this.log = new BurpMcpLogger(burpLog, home);
+        this.startTimeMillis = System.currentTimeMillis();
 
         log.info("[init] Burp-MCP " + VERSION + " loading; home=" + home);
 
@@ -60,6 +63,7 @@ public final class BurpMcpExtension implements BurpExtension {
         ScopeGuard scope = new ScopeGuard(api, config);
         this.registry = new ToolRegistry();
 
+        InfoTools.register(registry, api, () -> config, startTimeMillis);
         ProxyTools.register(registry, api, scope);
         SitemapTools.register(registry, api, scope);
         ScopeTools.register(registry, api, scope);
