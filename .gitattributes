@@ -1,0 +1,19 @@
+# POSIX shell scripts must keep LF line endings even when checked out on
+# Windows -- a CRLF gradlew hands "/bin/sh\r" to the kernel and fails.
+gradlew       text eol=lf
+*.sh          text eol=lf
+
+# Windows-only scripts the other way.
+*.bat         text eol=crlf
+*.cmd         text eol=crlf
+
+# Everything else: let git decide, but default to LF for source files so
+# a Linux clone sees the same bytes.
+*.java        text eol=lf
+*.md          text eol=lf
+*.json        text eol=lf
+*.kts         text eol=lf
+*.properties  text eol=lf
+
+# Binary jars: never touched.
+*.jar         binary
