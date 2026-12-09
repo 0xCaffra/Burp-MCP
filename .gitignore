@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+build/
+# The Gradle Wrapper lives in /wrapper/ (non-standard but tidy for upload);
+# both files MUST stay in git so `gradlew.bat` works out of the box.
+!wrapper/gradle-wrapper.jar
+!wrapper/gradle-wrapper.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.project
+.classpath
+.settings/
+
+# Secrets / local state
+mcp.token
+config.json
+*.log
+logs/
+
+# OS
+.DS_Store
+Thumbs.db
