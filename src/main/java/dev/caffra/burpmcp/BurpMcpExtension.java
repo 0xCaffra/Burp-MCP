@@ -24,11 +24,8 @@ import dev.caffra.burpmcp.util.TokenStore;
 import java.nio.file.Path;
 
 /**
- * Burp-MCP extension entry point.
- *
- * On load: read config, generate/load the bearer token, build the tool
- * registry, start the streamable-HTTP MCP server, and register a Burp UI
- * tab showing the current endpoint + token with a bind-host switcher.
+ * Burp-MCP extension entry point. Owns the lifecycle of the HTTP server
+ * and routes bind/auth/server-enable changes from the UI through here.
  */
 public final class BurpMcpExtension implements BurpExtension {
 
@@ -76,15 +73,20 @@ public final class BurpMcpExtension implements BurpExtension {
 
         log.info("[init] registered " + registry.size() + " tools");
 
-        try {
-            startServer();
-        } catch (Exception e) {
-            log.error("[init] failed to start HTTP server: " + e);
-            throw new RuntimeException(e);
+        if (config.serverEnabled()) {
+            try {
+                startServer();
+            } catch (Exception e) {
+                log.error("[init] failed to start HTTP server: " + e);
+                throw new RuntimeException(e);
+            }
+        } else {
+            log.info("[init] server_enabled=false in config -- server left stopped");
         }
 
         uiTab = new McpTab(config, token, registry, TokenStore.tokenFile(home),
-                log.logFile(), this::rebindTo, this::setAuthRequired);
+                log.logFile(), log, this::rebindTo, this::setAuthRequired,
+                this::setServerEnabled);
         api.userInterface().registerSuiteTab("Burp-MCP", uiTab.component());
 
         api.extension().registerUnloadingHandler(this::shutdown);
@@ -99,6 +101,14 @@ public final class BurpMcpExtension implements BurpExtension {
             }
             if (newHost.equals(config.host())) {
                 log.info("[rebind] bind host unchanged (" + newHost + ")");
+                return;
+            }
+            if (!config.serverEnabled()) {
+                // Just persist; the next enable will use the new host.
+                this.config = config.withHost(newHost);
+                this.config.save(home, burpLog);
+                log.info("[rebind] server disabled; recorded new host=" + newHost + " for next start");
+                if (uiTab != null) uiTab.onConfigChange(config);
                 return;
             }
             log.info("[rebind] " + config.host() + " -> " + newHost);
@@ -135,14 +145,47 @@ public final class BurpMcpExtension implements BurpExtension {
             }
             log.info("[auth] authRequired " + config.authRequired() + " -> " + newAuthRequired);
             Config next = config.withAuthRequired(newAuthRequired);
-            if (server != null) server.stop();
+            if (config.serverEnabled() && server != null) {
+                server.stop();
+            }
             try {
                 this.config = next;
-                startServer();
+                if (next.serverEnabled()) startServer();
                 next.save(home, burpLog);
                 if (uiTab != null) uiTab.onConfigChange(next);
             } catch (Exception e) {
                 log.error("[auth] toggle failed: " + e);
+                throw new RuntimeException(e);
+            }
+        }
+    }
+
+    /** Master on/off for the HTTP server. Extension stays loaded; just the
+     *  listening socket comes up or goes down. */
+    public void setServerEnabled(boolean enabled) {
+        synchronized (lifecycleLock) {
+            if (enabled == config.serverEnabled() && (enabled == (server != null))) {
+                log.info("[server] state unchanged (enabled=" + enabled + ")");
+                return;
+            }
+            log.info("[server] enabled " + config.serverEnabled() + " -> " + enabled);
+            Config next = config.withServerEnabled(enabled);
+            try {
+                if (!enabled) {
+                    if (server != null) {
+                        server.stop();
+                        server = null;
+                    }
+                    this.config = next;
+                    log.info("[server] stopped");
+                } else {
+                    this.config = next;
+                    startServer();
+                }
+                next.save(home, burpLog);
+                if (uiTab != null) uiTab.onConfigChange(next);
+            } catch (Exception e) {
+                log.error("[server] toggle failed: " + e);
                 throw new RuntimeException(e);
             }
         }
@@ -158,7 +201,7 @@ public final class BurpMcpExtension implements BurpExtension {
         if (config.authRequired()) {
             log.info("[server] bearer auth ON");
         } else {
-            log.warn("[server] bearer auth OFF — any client reaching " + config.host()
+            log.warn("[server] bearer auth OFF -- any client reaching " + config.host()
                     + ":" + config.port() + " can call tools. Only use this on a trusted network.");
         }
         if (config.enforceScope()) {
@@ -168,7 +211,7 @@ public final class BurpMcpExtension implements BurpExtension {
         }
         if ("0.0.0.0".equals(config.host())) {
             log.warn("[server] bound to 0.0.0.0. If connections from other hosts fail, "
-                    + "check Windows Defender Firewall — see README 'Opening the firewall' section.");
+                    + "check Windows Defender Firewall -- see README 'Opening the firewall' section.");
         }
     }
 

@@ -25,15 +25,17 @@ public final class Config {
 
     private final String host;
     private final int port;
+    private final boolean serverEnabled;
     private final boolean authRequired;
     private final boolean enforceScope;
     private final ScopeMode scopeMode;
     private final List<String> scope;
 
-    public Config(String host, int port, boolean authRequired,
+    public Config(String host, int port, boolean serverEnabled, boolean authRequired,
                   boolean enforceScope, ScopeMode scopeMode, List<String> scope) {
         this.host = host;
         this.port = port;
+        this.serverEnabled = serverEnabled;
         this.authRequired = authRequired;
         this.enforceScope = enforceScope;
         this.scopeMode = scopeMode;
@@ -41,7 +43,7 @@ public final class Config {
     }
 
     public static Config defaults() {
-        return new Config("127.0.0.1", 8900, true, false, ScopeMode.BURP, List.of());
+        return new Config("127.0.0.1", 8900, true, true, false, ScopeMode.BURP, List.of());
     }
 
     public static Config loadOrCreate(Path home, Logging log) {
@@ -62,6 +64,7 @@ public final class Config {
             // auth_required defaults to TRUE if the key is missing — a safer default
             // if someone copy-pastes a partial config.
             boolean authRequired = !obj.has("auth_required") || obj.get("auth_required").getAsBoolean();
+            boolean serverEnabled = !obj.has("server_enabled") || obj.get("server_enabled").getAsBoolean();
             boolean enforce = obj.has("enforce_scope") && obj.get("enforce_scope").getAsBoolean();
 
             ScopeMode mode = ScopeMode.BURP;
@@ -89,7 +92,7 @@ public final class Config {
                 log.logToError("[Burp-MCP] invalid port=" + port + "; using 8900");
                 port = 8900;
             }
-            return new Config(host, port, authRequired, enforce, mode, entries);
+            return new Config(host, port, serverEnabled, authRequired, enforce, mode, entries);
         } catch (Exception e) {
             log.logToError("[Burp-MCP] config.json malformed (" + e + "); using defaults");
             return defaults();
@@ -98,6 +101,7 @@ public final class Config {
 
     public String host() { return host; }
     public int port() { return port; }
+    public boolean serverEnabled() { return serverEnabled; }
     public boolean authRequired() { return authRequired; }
     public boolean enforceScope() { return enforceScope; }
     public ScopeMode scopeMode() { return scopeMode; }
@@ -110,15 +114,19 @@ public final class Config {
     // --- immutable updates --------------------------------------------------
 
     public Config withHost(String newHost) {
-        return new Config(newHost, port, authRequired, enforceScope, scopeMode, scope);
+        return new Config(newHost, port, serverEnabled, authRequired, enforceScope, scopeMode, scope);
     }
 
     public Config withPort(int newPort) {
-        return new Config(host, newPort, authRequired, enforceScope, scopeMode, scope);
+        return new Config(host, newPort, serverEnabled, authRequired, enforceScope, scopeMode, scope);
     }
 
     public Config withAuthRequired(boolean newAuthRequired) {
-        return new Config(host, port, newAuthRequired, enforceScope, scopeMode, scope);
+        return new Config(host, port, serverEnabled, newAuthRequired, enforceScope, scopeMode, scope);
+    }
+
+    public Config withServerEnabled(boolean newServerEnabled) {
+        return new Config(host, port, newServerEnabled, authRequired, enforceScope, scopeMode, scope);
     }
 
     // --- persistence --------------------------------------------------------
@@ -135,6 +143,7 @@ public final class Config {
             obj.addProperty("host", host);
             obj.addProperty("port", port);
             obj.addProperty("endpoint", endpoint());
+            obj.addProperty("server_enabled", serverEnabled);
             obj.addProperty("auth_required", authRequired);
             obj.addProperty("enforce_scope", enforceScope);
             obj.addProperty("scope_mode", scopeMode.name().toLowerCase());

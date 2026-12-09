@@ -9,6 +9,8 @@ import java.nio.file.StandardOpenOption;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Consumer;
 
 /**
  * Wraps Burp's {@link Logging} (visible in the extension's Output / Errors tabs)
@@ -33,6 +35,7 @@ public final class BurpMcpLogger {
     private final Path logFile;
     private final Object fileLock = new Object();
     private boolean fileBroken = false;
+    private final CopyOnWriteArrayList<Consumer<String>> listeners = new CopyOnWriteArrayList<>();
 
     public BurpMcpLogger(Logging burp, Path home) {
         this.burp = burp;
@@ -47,6 +50,12 @@ public final class BurpMcpLogger {
     }
 
     public Path logFile() { return logFile; }
+
+    /** Register a listener invoked with every formatted log line after it is
+     *  written. Listeners must be fast and non-throwing (exceptions are
+     *  swallowed so one broken listener never kills a tool call). */
+    public void addLineListener(Consumer<String> listener) { listeners.add(listener); }
+    public void removeLineListener(Consumer<String> listener) { listeners.remove(listener); }
 
     // --- severities ---------------------------------------------------------
 
@@ -83,17 +92,21 @@ public final class BurpMcpLogger {
     private void emit(String level, String message, boolean toError) {
         String line = line(level, message);
         if (toError) burp.logToError(line); else burp.logToOutput(line);
-        if (fileBroken) return;
-        synchronized (fileLock) {
-            try {
-                rotateIfNeeded();
-                Files.writeString(logFile, line + System.lineSeparator(),
-                        StandardOpenOption.CREATE,
-                        StandardOpenOption.APPEND);
-            } catch (IOException e) {
-                fileBroken = true;
-                burp.logToError("[Burp-MCP] disabling file log: " + e);
+        if (!fileBroken) {
+            synchronized (fileLock) {
+                try {
+                    rotateIfNeeded();
+                    Files.writeString(logFile, line + System.lineSeparator(),
+                            StandardOpenOption.CREATE,
+                            StandardOpenOption.APPEND);
+                } catch (IOException e) {
+                    fileBroken = true;
+                    burp.logToError("[Burp-MCP] disabling file log: " + e);
+                }
             }
+        }
+        for (Consumer<String> l : listeners) {
+            try { l.accept(line); } catch (Exception ignored) {}
         }
     }
 

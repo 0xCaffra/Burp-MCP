@@ -16,6 +16,12 @@ java {
     }
 }
 
+// Force UTF-8 for compilation so string literals keep their encoding across
+// platforms (Windows javac otherwise defaults to the system codepage).
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
+}
+
 dependencies {
     // Burp provides the Montoya API at runtime; do not bundle it.
     compileOnly("net.portswigger.burp.extensions:montoya-api:2026.7")
