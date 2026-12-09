@@ -25,21 +25,23 @@ public final class Config {
 
     private final String host;
     private final int port;
+    private final boolean authRequired;
     private final boolean enforceScope;
     private final ScopeMode scopeMode;
     private final List<String> scope;
 
-    public Config(String host, int port, boolean enforceScope,
-                   ScopeMode scopeMode, List<String> scope) {
+    public Config(String host, int port, boolean authRequired,
+                  boolean enforceScope, ScopeMode scopeMode, List<String> scope) {
         this.host = host;
         this.port = port;
+        this.authRequired = authRequired;
         this.enforceScope = enforceScope;
         this.scopeMode = scopeMode;
         this.scope = List.copyOf(scope);
     }
 
     public static Config defaults() {
-        return new Config("127.0.0.1", 8900, false, ScopeMode.BURP, List.of());
+        return new Config("127.0.0.1", 8900, true, false, ScopeMode.BURP, List.of());
     }
 
     public static Config loadOrCreate(Path home, Logging log) {
@@ -57,6 +59,9 @@ public final class Config {
             JsonObject obj = root.getAsJsonObject();
             String host = obj.has("host") ? obj.get("host").getAsString() : "127.0.0.1";
             int port = obj.has("port") ? obj.get("port").getAsInt() : 8900;
+            // auth_required defaults to TRUE if the key is missing — a safer default
+            // if someone copy-pastes a partial config.
+            boolean authRequired = !obj.has("auth_required") || obj.get("auth_required").getAsBoolean();
             boolean enforce = obj.has("enforce_scope") && obj.get("enforce_scope").getAsBoolean();
 
             ScopeMode mode = ScopeMode.BURP;
@@ -84,7 +89,7 @@ public final class Config {
                 log.logToError("[Burp-MCP] invalid port=" + port + "; using 8900");
                 port = 8900;
             }
-            return new Config(host, port, enforce, mode, entries);
+            return new Config(host, port, authRequired, enforce, mode, entries);
         } catch (Exception e) {
             log.logToError("[Burp-MCP] config.json malformed (" + e + "); using defaults");
             return defaults();
@@ -93,6 +98,7 @@ public final class Config {
 
     public String host() { return host; }
     public int port() { return port; }
+    public boolean authRequired() { return authRequired; }
     public boolean enforceScope() { return enforceScope; }
     public ScopeMode scopeMode() { return scopeMode; }
     public List<String> scope() { return scope; }
@@ -104,11 +110,15 @@ public final class Config {
     // --- immutable updates --------------------------------------------------
 
     public Config withHost(String newHost) {
-        return new Config(newHost, port, enforceScope, scopeMode, scope);
+        return new Config(newHost, port, authRequired, enforceScope, scopeMode, scope);
     }
 
     public Config withPort(int newPort) {
-        return new Config(host, newPort, enforceScope, scopeMode, scope);
+        return new Config(host, newPort, authRequired, enforceScope, scopeMode, scope);
+    }
+
+    public Config withAuthRequired(boolean newAuthRequired) {
+        return new Config(host, port, newAuthRequired, enforceScope, scopeMode, scope);
     }
 
     // --- persistence --------------------------------------------------------
@@ -125,6 +135,7 @@ public final class Config {
             obj.addProperty("host", host);
             obj.addProperty("port", port);
             obj.addProperty("endpoint", endpoint());
+            obj.addProperty("auth_required", authRequired);
             obj.addProperty("enforce_scope", enforceScope);
             obj.addProperty("scope_mode", scopeMode.name().toLowerCase());
             JsonArray arr = new JsonArray();

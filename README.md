@@ -74,15 +74,29 @@ Errors flip `ok` to `false` and put the message on `error`.
 
 ## Build
 
-```bash
-cd Burp-MCP
-gradle shadowJar
+The repo ships the Gradle Wrapper under [`wrapper/`](wrapper/) — you only need
+a JDK 17+ on `JAVA_HOME`. First run downloads Gradle 8.10.2 to
+`~/.gradle/wrapper/dists/` (~130 MB, once).
+
+PowerShell:
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Microsoft\jdk-17.0.21.103-hotspot"
+.\gradlew.bat shadowJar
 # → build/libs/burp-mcp-1.0.0.jar
+```
+
+Bash / Unix (if you ever port it):
+
+```bash
+./gradlew shadowJar
 ```
 
 The `shadowJar` task bundles and relocates Gson so the extension never clashes
 with anything Burp already loads. The Montoya API is `compileOnly` — Burp
-provides it at runtime.
+provides it at runtime. Wrapper files sit in [`wrapper/`](wrapper/) (not the
+default `gradle/wrapper/`) so the project root stays tidy for GitHub browsing;
+`gradlew.bat` is pointed at the new path.
 
 ## Install
 
@@ -92,14 +106,56 @@ provides it at runtime.
 4. Open the **Burp-MCP** suite tab. You will see:
    - endpoint URL (default `http://127.0.0.1:8900/mcp`)
    - the generated bearer token (masked; click **show** to reveal, **Copy** to clipboard)
+   - an **Authentication** toggle — require a bearer token (default) or run
+     with no auth for a trusted-network setup with only local models reaching
+     the port. Flipping it OFF asks for confirmation and logs a loud warning.
    - a **Bind host** switcher — `127.0.0.1` (recommended), `0.0.0.0` (with an
-     explicit confirm dialog warning you that the token is now the only
-     barrier between the network and Burp), or a custom address
-   - a ready-to-paste client config
+     explicit confirm dialog warning you about network exposure and Windows
+     Firewall), or a custom address
+   - a ready-to-paste client config (omits the `Authorization` header when
+     auth is OFF, so local-only hosts get a token-free snippet)
    - the tool list
 
-That's it — the server is already serving. The bind-host choice is persisted to
-`$HOME/.burp-mcp/config.json` and survives extension reloads.
+That's it — the server is already serving. All toggles are persisted to
+`$HOME/.burp-mcp/config.json` and survive extension reloads.
+
+## Trusted-network / local-only setup
+
+For a lab where **only local models on your machine or LAN** call Burp-MCP
+you can turn the bearer token off entirely:
+
+1. Open the **Burp-MCP** tab.
+2. Untick **Require bearer token** → confirm.
+3. (Optional) Flip **Bind host** to `0.0.0.0` if the model runs on another
+   LAN host, and open the firewall (below).
+
+The client config shown in the tab will have no `Authorization` header — just
+paste it and you're done. The server logs still record every tool call.
+
+## Opening the firewall (Windows, bind 0.0.0.0)
+
+On Windows, binding to `0.0.0.0` makes the port listen on all interfaces but
+Windows Defender Firewall still blocks inbound TCP by default. Open port 8900
+for your private/local networks only:
+
+```powershell
+New-NetFirewallRule -DisplayName "Burp-MCP (local)" `
+  -Direction Inbound -Action Allow `
+  -Protocol TCP -LocalPort 8900 `
+  -Profile Private,Domain
+```
+
+Remove it when you're done:
+
+```powershell
+Remove-NetFirewallRule -DisplayName "Burp-MCP (local)"
+```
+
+Do **not** add this rule for the Public profile — that's hotel Wi-Fi, trains,
+coffee shops. A poisoned cookie-cutter would love an un-auth'd MCP there.
+
+Test from the other host with `curl http://<burp-host>:8900/healthz` — it
+should reply `ok`. If it hangs, it's still the firewall.
 
 ## Configure
 
@@ -116,6 +172,8 @@ Optional config file at `$HOME/.burp-mcp/config.json`
 }
 ```
 
+- `auth_required` — when true (default), every `/mcp` request must carry the
+  bearer token. Set to false only in trusted-network / local-only setups.
 - `enforce_scope` — when true, any tool that targets a URL refuses out-of-scope
   URLs before calling into Burp.
 - `scope_mode` — `burp` delegates to Burp's own Target → Scope (the usual

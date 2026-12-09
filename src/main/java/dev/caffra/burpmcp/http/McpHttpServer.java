@@ -81,11 +81,13 @@ public final class McpHttpServer {
 
     private void mcp(HttpExchange ex) throws IOException {
         try {
-            AuthResult auth = checkAuth(ex);
-            if (!auth.ok) {
-                log.authFail(auth.reason, remote(ex), auth.tokenPrefix);
-                sendJson(ex, 401, errorJson("unauthorized"));
-                return;
+            if (config.authRequired()) {
+                AuthResult auth = checkAuth(ex);
+                if (!auth.ok) {
+                    log.authFail(auth.reason, remote(ex), auth.tokenPrefix);
+                    sendJson(ex, 401, errorJson("unauthorized"));
+                    return;
+                }
             }
             String method = ex.getRequestMethod();
             if ("POST".equalsIgnoreCase(method)) {

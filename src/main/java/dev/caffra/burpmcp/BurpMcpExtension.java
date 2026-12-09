@@ -80,7 +80,7 @@ public final class BurpMcpExtension implements BurpExtension {
         }
 
         uiTab = new McpTab(config, token, registry, TokenStore.tokenFile(home),
-                log.logFile(), this::rebindTo);
+                log.logFile(), this::rebindTo, this::setAuthRequired);
         api.userInterface().registerSuiteTab("Burp-MCP", uiTab.component());
 
         api.extension().registerUnloadingHandler(this::shutdown);
@@ -107,7 +107,7 @@ public final class BurpMcpExtension implements BurpExtension {
                 this.config = next;
                 startServer();
                 next.save(home, burpLog);
-                if (uiTab != null) uiTab.onRebind(next);
+                if (uiTab != null) uiTab.onConfigChange(next);
                 log.info("[rebind] applied; now listening on " + next.endpoint());
             } catch (Exception e) {
                 log.error("[rebind] to " + newHost + " failed: " + e + "; reverting to " + oldHost);
@@ -122,6 +122,28 @@ public final class BurpMcpExtension implements BurpExtension {
         }
     }
 
+    /** Enable or disable bearer-auth enforcement, restart the server, persist. */
+    public void setAuthRequired(boolean newAuthRequired) {
+        synchronized (lifecycleLock) {
+            if (newAuthRequired == config.authRequired()) {
+                log.info("[auth] setting unchanged (authRequired=" + newAuthRequired + ")");
+                return;
+            }
+            log.info("[auth] authRequired " + config.authRequired() + " -> " + newAuthRequired);
+            Config next = config.withAuthRequired(newAuthRequired);
+            if (server != null) server.stop();
+            try {
+                this.config = next;
+                startServer();
+                next.save(home, burpLog);
+                if (uiTab != null) uiTab.onConfigChange(next);
+            } catch (Exception e) {
+                log.error("[auth] toggle failed: " + e);
+                throw new RuntimeException(e);
+            }
+        }
+    }
+
     private void startServer() throws java.io.IOException {
         server = new McpHttpServer(config, token, registry, log);
         server.start();
@@ -129,14 +151,20 @@ public final class BurpMcpExtension implements BurpExtension {
                 + "  (" + registry.size() + " tools)");
         log.info("[server] token file: " + TokenStore.tokenFile(home));
         log.info("[server] log file:   " + log.logFile());
+        if (config.authRequired()) {
+            log.info("[server] bearer auth ON");
+        } else {
+            log.warn("[server] bearer auth OFF — any client reaching " + config.host()
+                    + ":" + config.port() + " can call tools. Only use this on a trusted network.");
+        }
         if (config.enforceScope()) {
             log.info("[server] scope enforcement ON  (mode=" + config.scopeMode() + ")");
         } else {
             log.info("[server] scope enforcement OFF (any reachable target allowed)");
         }
         if ("0.0.0.0".equals(config.host())) {
-            log.warn("[server] bound to 0.0.0.0 — token is the only barrier between " +
-                    "the network and Burp. Prefer 127.0.0.1 unless you need remote access.");
+            log.warn("[server] bound to 0.0.0.0. If connections from other hosts fail, "
+                    + "check Windows Defender Firewall — see README 'Opening the firewall' section.");
         }
     }
 

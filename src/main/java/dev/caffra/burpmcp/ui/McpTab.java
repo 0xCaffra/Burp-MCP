@@ -29,7 +29,8 @@ import java.util.function.Consumer;
 /**
  * "Burp-MCP" suite tab: a reference card for the operator — endpoint, token
  * (masked by default), tool list, ready-made Claude Code / Claude Desktop
- * config, and a bind-host switcher (127.0.0.1 ↔ 0.0.0.0 ↔ custom).
+ * config, a bind-host switcher (127.0.0.1 ↔ 0.0.0.0 ↔ custom), and an
+ * auth-required toggle for a trusted-network setup with local-only agents.
  */
 public final class McpTab {
 
@@ -40,19 +41,24 @@ public final class McpTab {
     private final JPanel root;
     private final String token;
     private final Consumer<String> rebindCallback;
+    private final Consumer<Boolean> authCallback;
 
-    // Fields we refresh on rebind.
+    // Fields we refresh on config changes.
     private final JTextField endpointField = new JTextField();
     private final JTextField bindField = new JTextField();
+    private final JTextField authField = new JTextField();
     private final JTextArea snippetArea = new JTextArea();
     private final JLabel bindWarning = new JLabel(" ");
+    private final JLabel authWarning = new JLabel(" ");
     private final JComboBox<String> hostCombo = new JComboBox<>(new String[]{LOCAL, ANYONE, CUSTOM});
     private final JTextField customHostField = new JTextField();
+    private final JCheckBox authToggle = new JCheckBox("Require bearer token");
 
     public McpTab(Config config, String token, ToolRegistry registry, Path tokenFile,
-                  Path logFile, Consumer<String> rebindCallback) {
+                  Path logFile, Consumer<String> rebindCallback, Consumer<Boolean> authCallback) {
         this.token = token;
         this.rebindCallback = rebindCallback;
+        this.authCallback = authCallback;
         this.root = new JPanel();
         root.setLayout(new BoxLayout(root, BoxLayout.Y_AXIS));
         root.setBorder(BorderFactory.createEmptyBorder(16, 16, 16, 16));
@@ -63,9 +69,11 @@ public final class McpTab {
 
         endpointField.setEditable(false); endpointField.setFont(mono(13));
         bindField.setEditable(false); bindField.setFont(mono(13));
+        authField.setEditable(false); authField.setFont(mono(13));
 
         root.add(labeledRow("Endpoint", endpointField));
         root.add(labeledRow("Bind",     bindField));
+        root.add(labeledRow("Auth",     authField));
         root.add(infoRow("Tools",       String.valueOf(registry.size())));
         root.add(infoRow("Scope",       config.enforceScope()
                 ? "enforced (" + config.scopeMode() + ")"
@@ -94,6 +102,41 @@ public final class McpTab {
         root.add(tokRow);
         root.add(gap(14));
 
+        // --- auth toggle --------------------------------------------------
+        root.add(bold("Authentication:"));
+        root.add(gap(4));
+        authToggle.setSelected(config.authRequired());
+        authToggle.setToolTipText("When off, any client reaching the bind address can call tools. "
+                + "Only use on a trusted network with local-only agents.");
+        authToggle.addActionListener(e -> {
+            boolean on = authToggle.isSelected();
+            if (!on) {
+                int ans = JOptionPane.showConfirmDialog(root,
+                        "Disabling bearer auth means ANY client reaching the MCP port can call tools.\n"
+                                + "Only safe for a trusted-network / local-only setup.\n\nContinue?",
+                        "Disable bearer auth?",
+                        JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+                if (ans != JOptionPane.YES_OPTION) {
+                    authToggle.setSelected(true);
+                    return;
+                }
+            }
+            try { authCallback.accept(on); }
+            catch (RuntimeException ex) {
+                JOptionPane.showMessageDialog(root,
+                        "Toggle failed: " + ex.getMessage(),
+                        "Burp-MCP", JOptionPane.ERROR_MESSAGE);
+                authToggle.setSelected(!on);
+            }
+        });
+        root.add(leftAlign(authToggle));
+
+        authWarning.setFont(authWarning.getFont().deriveFont(Font.PLAIN, 11f));
+        authWarning.setForeground(Color.GRAY);
+        root.add(gap(4));
+        root.add(authWarning);
+        root.add(gap(14));
+
         // --- bind host switcher -------------------------------------------
         root.add(bold("Bind host:"));
         root.add(gap(4));
@@ -105,7 +148,9 @@ public final class McpTab {
             customHostField.setEnabled(CUSTOM.equals(sel));
             bindWarning.setText(ANYONE.equals(sel)
                     ? "Warning: 0.0.0.0 makes the MCP port reachable from the network. "
-                    + "The bearer token is the only barrier — rotate it if you suspect leakage."
+                    + "On Windows you must also open the port in Windows Defender Firewall "
+                    + "(see README 'Opening the firewall'). The bearer token (if enabled) "
+                    + "is then the only barrier — rotate it if you suspect leakage."
                     : " ");
             bindWarning.setForeground(ANYONE.equals(sel) ? new Color(0xB04A00) : Color.GRAY);
         });
@@ -156,19 +201,20 @@ public final class McpTab {
         root.add(bold("Registered tools:"));
         root.add(tsp);
 
-        // Trigger the combo listener once to render the warning if 0.0.0.0
-        // is the already-persisted selection.
+        // Trigger listeners so initial state is painted.
         hostCombo.getActionListeners()[0].actionPerformed(null);
         applyConfigToFields(config);
     }
 
     public JComponent component() { return root; }
 
-    /** Called by the extension after a successful rebind so the UI can
-     *  refresh the displayed endpoint, bind and client-config snippet. */
-    public void onRebind(Config newConfig) {
+    /** Called by the extension after a successful rebind or auth-toggle. */
+    public void onConfigChange(Config newConfig) {
         SwingUtilities.invokeLater(() -> applyConfigToFields(newConfig));
     }
+
+    /** Back-compat for the earlier rebind-only flow. */
+    public void onRebind(Config newConfig) { onConfigChange(newConfig); }
 
     // --- rebind flow --------------------------------------------------------
 
@@ -187,8 +233,11 @@ public final class McpTab {
         }
         if ("0.0.0.0".equals(host)) {
             int ans = JOptionPane.showConfirmDialog(root,
-                    "Binding to 0.0.0.0 exposes the MCP endpoint on every network interface.\n"
-                            + "The bearer token is the ONLY barrier between the network and Burp.\n\n"
+                    "Binding to 0.0.0.0 exposes the MCP endpoint on every network interface.\n\n"
+                            + "On Windows, remote hosts will ALSO need the port opened in\n"
+                            + "Windows Defender Firewall (see README 'Opening the firewall').\n\n"
+                            + "The bearer token (if enabled) is the only barrier between\n"
+                            + "the network and Burp.\n\n"
                             + "Continue?",
                     "Expose MCP to the network?",
                     JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
@@ -207,8 +256,15 @@ public final class McpTab {
     private void applyConfigToFields(Config config) {
         endpointField.setText(config.endpoint());
         bindField.setText(config.host() + ":" + config.port());
+        authField.setText(config.authRequired() ? "bearer token REQUIRED" : "disabled (no auth)");
         snippetArea.setText(clientConfig(config, token));
         snippetArea.setCaretPosition(0);
+        authToggle.setSelected(config.authRequired());
+        authWarning.setText(config.authRequired()
+                ? " "
+                : "Warning: anyone who can reach " + config.host() + ":" + config.port()
+                        + " can call tools without a token. Use only on a trusted network.");
+        authWarning.setForeground(config.authRequired() ? Color.GRAY : new Color(0xB04A00));
     }
 
     // --- helpers ------------------------------------------------------------
@@ -224,18 +280,26 @@ public final class McpTab {
         return token.substring(0, 4) + "••••••••••••" + token.substring(token.length() - 4);
     }
 
+    /** Client-config snippet: omits the Authorization header when auth is off,
+     *  so local-only setups get a token-free config ready to paste. */
     private static String clientConfig(Config c, String token) {
-        return "{\n  \"mcpServers\": {\n    \"burp\": {\n" +
-                "      \"transport\": {\n" +
-                "        \"type\": \"http\",\n" +
-                "        \"url\": \"" + c.endpoint() + "\",\n" +
-                "        \"headers\": {\n" +
-                "          \"Authorization\": \"Bearer " + token + "\"\n" +
-                "        }\n" +
-                "      }\n" +
-                "    }\n" +
-                "  }\n" +
-                "}\n";
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\n  \"mcpServers\": {\n    \"burp\": {\n")
+          .append("      \"transport\": {\n")
+          .append("        \"type\": \"http\",\n")
+          .append("        \"url\": \"").append(c.endpoint()).append("\"");
+        if (c.authRequired()) {
+            sb.append(",\n        \"headers\": {\n")
+              .append("          \"Authorization\": \"Bearer ").append(token).append("\"\n")
+              .append("        }\n");
+        } else {
+            sb.append("\n");
+        }
+        sb.append("      }\n")
+          .append("    }\n")
+          .append("  }\n")
+          .append("}\n");
+        return sb.toString();
     }
 
     private static void clipboard(String text) {
