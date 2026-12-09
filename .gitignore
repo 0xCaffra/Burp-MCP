@@ -1,7 +1,9 @@
 # Gradle
 .gradle/
 build/
+# Keep the Gradle Wrapper jar so cloning + `gradlew.bat` works out of the box.
 !gradle/wrapper/gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.properties
 
 # IDE
 .idea/
