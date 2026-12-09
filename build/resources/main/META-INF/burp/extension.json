@@ -1,8 +1,0 @@
-{
-    "name": "Burp-MCP",
-    "entry": {
-        "java": {
-            "main_class": "dev.caffra.burpmcp.BurpMcpExtension"
-        }
-    }
-}
