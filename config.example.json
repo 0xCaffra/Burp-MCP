@@ -1,0 +1,15 @@
+{
+    "version": "1.0.0",
+    "host": "127.0.0.1",
+    "port": 8900,
+    "endpoint": "http://127.0.0.1:8900/mcp",
+    "server_enabled": true,
+    "auth_required": true,
+    "enforce_scope": false,
+    "scope_mode": "burp",
+    "scope": [
+        "127.0.0.1",
+        "10.0.2.0/24",
+        "target.lab"
+    ]
+}
