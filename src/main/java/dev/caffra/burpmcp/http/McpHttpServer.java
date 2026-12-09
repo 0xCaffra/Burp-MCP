@@ -36,6 +36,8 @@ public final class McpHttpServer {
 
     private final Config config;
     private final byte[] tokenDigest;
+    private final String tokenPrefix;
+    private final int tokenLength;
     private final McpProtocol protocol;
     private final BurpMcpLogger log;
 
@@ -44,6 +46,8 @@ public final class McpHttpServer {
     public McpHttpServer(Config config, String token, ToolRegistry registry, BurpMcpLogger log) {
         this.config = config;
         this.tokenDigest = sha256(token);
+        this.tokenPrefix = token == null || token.length() < 4 ? "****" : token.substring(0, 4);
+        this.tokenLength = token == null ? 0 : token.length();
         this.protocol = new McpProtocol(registry, log);
         this.log = log;
     }
@@ -84,8 +88,10 @@ public final class McpHttpServer {
             if (config.authRequired()) {
                 AuthResult auth = checkAuth(ex);
                 if (!auth.ok) {
-                    log.authFail(auth.reason, remote(ex), auth.tokenPrefix);
-                    sendJson(ex, 401, errorJson("unauthorized"));
+                    log.authFail(auth.reason, remote(ex), auth.tokenPrefix, auth.expectedPrefix);
+                    // Include the reason in the body so a misconfigured client sees
+                    // the exact problem ("bad token" vs "no Authorization header").
+                    sendJson(ex, 401, errorJson("unauthorized: " + auth.reason));
                     return;
                 }
             }
@@ -158,21 +164,28 @@ public final class McpHttpServer {
     private AuthResult checkAuth(HttpExchange ex) {
         List<String> headers = ex.getRequestHeaders().get("Authorization");
         if (headers == null || headers.isEmpty()) {
-            return new AuthResult(false, "no Authorization header", "-");
+            return new AuthResult(false, "no Authorization header", "-", tokenPrefix);
         }
         String header = headers.get(0);
-        if (!header.toLowerCase().startsWith("bearer ")) {
-            return new AuthResult(false, "non-bearer Authorization", "-");
+        // Accept any case of "Bearer " and strip that prefix.
+        int space = header.indexOf(' ');
+        if (space < 0 || !"bearer".equalsIgnoreCase(header.substring(0, space))) {
+            return new AuthResult(false, "non-bearer Authorization scheme", "-", tokenPrefix);
         }
-        String presented = header.substring("bearer ".length()).trim();
+        String presented = header.substring(space + 1).trim();
         if (presented.isEmpty()) {
-            return new AuthResult(false, "empty bearer token", "-");
+            return new AuthResult(false, "empty bearer token", "-", tokenPrefix);
         }
         String prefix = presented.length() >= 4 ? presented.substring(0, 4) : "****";
         if (MessageDigest.isEqual(sha256(presented), tokenDigest)) {
-            return new AuthResult(true, "ok", prefix);
+            return new AuthResult(true, "ok", prefix, tokenPrefix);
         }
-        return new AuthResult(false, "bad token", prefix);
+        // Token did not match. Keep the reason succinct; the log will carry
+        // both the presented and expected prefixes so the operator can tell
+        // "wrong token entirely" from "copy-paste mangled it".
+        String reason = "bad token (len=" + presented.length()
+                + ", expected len=" + tokenLength + ")";
+        return new AuthResult(false, reason, prefix, tokenPrefix);
     }
 
     private static String remote(HttpExchange ex) {
@@ -186,7 +199,7 @@ public final class McpHttpServer {
         }
     }
 
-    private record AuthResult(boolean ok, String reason, String tokenPrefix) {}
+    private record AuthResult(boolean ok, String reason, String tokenPrefix, String expectedPrefix) {}
 
     private static byte[] sha256(String s) {
         try {

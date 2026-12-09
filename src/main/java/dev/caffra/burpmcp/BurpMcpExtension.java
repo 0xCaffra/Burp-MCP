@@ -199,7 +199,11 @@ public final class BurpMcpExtension implements BurpExtension {
         log.info("[server] token file: " + TokenStore.tokenFile(home));
         log.info("[server] log file:   " + log.logFile());
         if (config.authRequired()) {
-            log.info("[server] bearer auth ON");
+            String fingerprint = token.length() >= 8
+                    ? token.substring(0, 4) + "..." + token.substring(token.length() - 4)
+                    + "  (len=" + token.length() + ")"
+                    : "(invalid)";
+            log.info("[server] bearer auth ON. Token fingerprint: " + fingerprint);
         } else {
             log.warn("[server] bearer auth OFF -- any client reaching " + config.host()
                     + ":" + config.port() + " can call tools. Only use this on a trusted network.");

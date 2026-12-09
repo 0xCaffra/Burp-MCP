@@ -74,6 +74,7 @@ public final class McpTab {
     private final JCheckBox  snippetReveal = new JCheckBox("show token in snippet");
     private final JButton    applyBindBtn = new JButton("Apply (restart server)");
     private final JButton    testHealthzBtn = new JButton("Test /healthz");
+    private final JButton    testAuthBtn = new JButton("Test /mcp (auth)");
     private final JLabel     testResult = new JLabel(" ");
     private final JTextArea  logArea = new JTextArea();
     private final JCheckBox  toolsOnlyFilter = new JCheckBox("tool calls only");
@@ -275,14 +276,20 @@ public final class McpTab {
         p.add(labeledRow("Custom", customHostField));
 
         applyBindBtn.addActionListener(e -> applyBind());
-        testHealthzBtn.setToolTipText("Fetch /healthz against the current bind. "
+        testHealthzBtn.setToolTipText("Fetch /healthz (no auth) against the current bind. "
                 + "If this fails for 0.0.0.0, Windows Firewall is almost certainly the cause.");
         testHealthzBtn.addActionListener(e -> testHealthz());
+        testAuthBtn.setToolTipText("POST tools/list with the real bearer token. "
+                + "If this returns 401 the auth path is broken; if it returns the tool list, "
+                + "any 401 you see from an external client is a client-side header problem.");
+        testAuthBtn.addActionListener(e -> testAuth());
         JPanel buttonsRow = new JPanel();
         buttonsRow.setLayout(new BoxLayout(buttonsRow, BoxLayout.X_AXIS));
         buttonsRow.add(applyBindBtn);
         buttonsRow.add(Box.createHorizontalStrut(8));
         buttonsRow.add(testHealthzBtn);
+        buttonsRow.add(Box.createHorizontalStrut(8));
+        buttonsRow.add(testAuthBtn);
         buttonsRow.add(Box.createHorizontalGlue());
         buttonsRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
         p.add(gap(4));
@@ -428,6 +435,7 @@ public final class McpTab {
 
         applyBindBtn.setEnabled(config.serverEnabled());
         testHealthzBtn.setEnabled(config.serverEnabled());
+        testAuthBtn.setEnabled(config.serverEnabled());
 
         snippetArea.setText(clientConfig(config, token, snippetReveal.isSelected()));
         snippetArea.setCaretPosition(0);
@@ -438,6 +446,61 @@ public final class McpTab {
                 : "Warning: anyone who can reach " + config.host() + ":" + config.port()
                         + " can call tools without a token. Trusted network only.");
         authWarning.setForeground(config.authRequired() ? Color.GRAY : new Color(0xB04A00));
+    }
+
+    /** POST a tools/list JSON-RPC call to /mcp with the real bearer token.
+     *  Lets the operator confirm auth works end-to-end without leaving Burp. */
+    private void testAuth() {
+        Config c = currentConfig;
+        if (c == null) return;
+        String probeHost = "0.0.0.0".equals(c.host()) ? "127.0.0.1" : c.host();
+        String url = "http://" + probeHost + ":" + c.port() + "/mcp";
+        testResult.setForeground(Color.GRAY);
+        testResult.setText("POST " + url + " (tools/list) ...");
+
+        new SwingWorker<String, Void>() {
+            long t0 = System.currentTimeMillis();
+            int status = -1;
+
+            @Override protected String doInBackground() {
+                try {
+                    var client = java.net.http.HttpClient.newBuilder()
+                            .connectTimeout(java.time.Duration.ofSeconds(3)).build();
+                    var builder = java.net.http.HttpRequest.newBuilder()
+                            .uri(java.net.URI.create(url))
+                            .timeout(java.time.Duration.ofSeconds(5))
+                            .header("Content-Type", "application/json")
+                            .header("Accept", "application/json, text/event-stream")
+                            .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
+                                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"));
+                    if (c.authRequired()) {
+                        builder.header("Authorization", "Bearer " + token);
+                    }
+                    var resp = client.send(builder.build(),
+                            java.net.http.HttpResponse.BodyHandlers.ofString());
+                    status = resp.statusCode();
+                    long ms = System.currentTimeMillis() - t0;
+                    String body = resp.body();
+                    String snippet = body.length() > 180 ? body.substring(0, 180) + "..." : body;
+                    return "HTTP " + status + " in " + ms + "ms -- " + snippet.replace("\n", " ");
+                } catch (Exception e) {
+                    long ms = System.currentTimeMillis() - t0;
+                    return "FAIL in " + ms + "ms -- " + e.getClass().getSimpleName()
+                            + ": " + e.getMessage();
+                }
+            }
+
+            @Override protected void done() {
+                try {
+                    String text = get();
+                    testResult.setForeground(status == 200 ? new Color(0x2E7D32) : new Color(0xB04A00));
+                    testResult.setText(text);
+                } catch (Exception e) {
+                    testResult.setForeground(new Color(0xB04A00));
+                    testResult.setText("FAIL -- " + e.getMessage());
+                }
+            }
+        }.execute();
     }
 
     /** GET /healthz against the current bind, off the EDT. */

@@ -82,9 +82,9 @@ public final class BurpMcpLogger {
         warn(String.format("[tool] %s err (%dms)  %s", tool, durationMs, error));
     }
 
-    public void authFail(String reason, String remoteAddr, String tokenPrefix) {
-        warn(String.format("[auth] failed: %s  from=%s  prefix=%s",
-                reason, remoteAddr, tokenPrefix));
+    public void authFail(String reason, String remoteAddr, String tokenPrefix, String expectedPrefix) {
+        warn(String.format("[auth] failed: %s  from=%s  presented_prefix=%s  expected_prefix=%s",
+                reason, remoteAddr, tokenPrefix, expectedPrefix));
     }
 
     // --- internals ----------------------------------------------------------
