@@ -6,7 +6,7 @@ import com.google.gson.JsonObject;
 /**
  * Shared "agent-facing contract": every tool returns JSON with a one-line
  * {@code summary}, parsed {@code data}, and standard bookkeeping. Mirrors
- * Kali-MCP's envelope so callers can reuse the same handling across both
+ * A compact JSON envelope for tool results so callers can reuse the same
  * servers.
  */
 public final class Envelope {

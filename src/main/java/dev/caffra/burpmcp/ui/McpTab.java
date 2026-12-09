@@ -15,12 +15,13 @@ import javax.swing.JLabel;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
 import javax.swing.JScrollPane;
+import javax.swing.JScrollBar;
 import javax.swing.JSplitPane;
+import javax.swing.JTabbedPane;
 import javax.swing.JTextArea;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
 import javax.swing.SwingWorker;
-import javax.swing.text.DefaultCaret;
 import java.awt.Color;
 import java.awt.Component;
 import java.awt.Dimension;
@@ -31,25 +32,26 @@ import java.nio.file.Path;
 import java.util.function.Consumer;
 
 /**
- * Burp-MCP suite tab. Split layout: live-log view on the left, configuration
- * controls on the right. All user-visible strings are ASCII only so Burp's
- * JDK font on Linux does not render them as mojibake.
+ * Burp-MCP suite tab. Layout:
+ *
+ *   [ Live log ]  |  [ Status | Bind & Auth | Client config | Tools ]
+ *
+ * The config side is tabbed so each section fits without scrolling. The log
+ * side only autoscrolls when the user is already at the bottom, so reading
+ * older entries no longer fights with new ones. All user-visible strings are
+ * ASCII only; Burp's JDK font on Linux does not render bullets/em-dashes.
  */
 public final class McpTab {
-
-    // --- combo options (ASCII only) ----------------------------------------
 
     private static final String LOCAL  = "127.0.0.1 - localhost only (recommended)";
     private static final String ANYONE = "0.0.0.0 - all interfaces (exposes port to the network)";
     private static final String CUSTOM = "custom...";
 
-    private static final String TOKEN_MASK_SHORT = "****";
+    private static final String TOKEN_MASK_SHORT  = "****";
     private static final String TOKEN_MASK_MIDDLE = "************";
     private static final String TOKEN_PLACEHOLDER = "<paste-bearer-token-here>";
 
     private static final int LOG_MAX_LINES = 2000;
-
-    // --- external wiring ----------------------------------------------------
 
     private final JSplitPane root;
     private final String token;
@@ -57,26 +59,25 @@ public final class McpTab {
     private final Consumer<Boolean> authCallback;
     private final Consumer<Boolean> serverCallback;
 
-    // --- mutable widgets ----------------------------------------------------
-
     private final JTextField endpointField = new JTextField();
-    private final JTextField bindField = new JTextField();
-    private final JTextField authField = new JTextField();
-    private final JTextField serverField = new JTextField();
-    private final JTextArea  snippetArea = new JTextArea();
-    private final JLabel     bindWarning = new JLabel(" ");
-    private final JLabel     authWarning = new JLabel(" ");
+    private final JTextField bindField     = new JTextField();
+    private final JTextField authField     = new JTextField();
+    private final JTextField serverField   = new JTextField();
+    private final JTextArea  snippetArea   = new JTextArea();
+    private final JLabel     bindWarning   = new JLabel(" ");
+    private final JLabel     authWarning   = new JLabel(" ");
     private final JLabel     serverWarning = new JLabel(" ");
     private final JComboBox<String> hostCombo = new JComboBox<>(new String[]{LOCAL, ANYONE, CUSTOM});
     private final JTextField customHostField = new JTextField();
-    private final JCheckBox  authToggle   = new JCheckBox("Require bearer token");
-    private final JCheckBox  serverToggle = new JCheckBox("Server ON");
-    private final JCheckBox  snippetReveal = new JCheckBox("show token in snippet");
-    private final JButton    applyBindBtn = new JButton("Apply (restart server)");
+    private final JCheckBox  authToggle     = new JCheckBox("Require bearer token");
+    private final JCheckBox  serverToggle   = new JCheckBox("Server ON");
+    private final JCheckBox  snippetReveal  = new JCheckBox("show token in snippet");
+    private final JButton    applyBindBtn   = new JButton("Apply (restart server)");
     private final JButton    testHealthzBtn = new JButton("Test /healthz");
-    private final JButton    testAuthBtn = new JButton("Test /mcp (auth)");
-    private final JLabel     testResult = new JLabel(" ");
-    private final JTextArea  logArea = new JTextArea();
+    private final JButton    testAuthBtn    = new JButton("Test /mcp (auth)");
+    private final JLabel     testResult     = new JLabel(" ");
+    private final JTextArea  logArea        = new JTextArea();
+    private final JScrollPane logScroll;
     private final JCheckBox  toolsOnlyFilter = new JCheckBox("tool calls only");
 
     private volatile Config currentConfig;
@@ -91,19 +92,18 @@ public final class McpTab {
         this.authCallback = authCallback;
         this.serverCallback = serverCallback;
 
-        JPanel left  = buildLogPanel();
-        JPanel right = buildConfigPanel(config, registry, tokenFile, logFile);
-        JScrollPane rightScroll = new JScrollPane(right,
-                JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED,
+        this.logScroll = new JScrollPane(logArea,
+                JScrollPane.VERTICAL_SCROLLBAR_ALWAYS,
                 JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-        rightScroll.getVerticalScrollBar().setUnitIncrement(16);
 
-        this.root = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, rightScroll);
+        JPanel left  = buildLogPanel();
+        JTabbedPane right = buildConfigTabs(config, registry, tokenFile, logFile);
+
+        this.root = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, left, right);
         this.root.setResizeWeight(0.45);
-        this.root.setDividerLocation(540);
+        this.root.setDividerLocation(560);
         this.root.setContinuousLayout(true);
 
-        // Wire log capture AFTER the widget exists.
         logger.addLineListener(this::onLogLine);
 
         applyConfigToFields(config);
@@ -116,12 +116,9 @@ public final class McpTab {
         SwingUtilities.invokeLater(() -> applyConfigToFields(newConfig));
     }
 
-    /** Back-compat alias for the earlier rebind-only flow. */
     public void onRebind(Config newConfig) { onConfigChange(newConfig); }
 
-    // ========================================================================
-    //  Left pane: live log
-    // ========================================================================
+    // --- left pane: live log ------------------------------------------------
 
     private JPanel buildLogPanel() {
         JPanel p = new JPanel();
@@ -137,6 +134,10 @@ public final class McpTab {
         JButton clear = new JButton("Clear");
         clear.addActionListener(e -> logArea.setText(""));
         header.add(clear);
+        header.add(Box.createHorizontalStrut(6));
+        JButton toBottom = new JButton("Jump to end");
+        toBottom.addActionListener(e -> scrollLogToBottom());
+        header.add(toBottom);
         header.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
         p.add(header);
         p.add(gap(6));
@@ -144,16 +145,11 @@ public final class McpTab {
         logArea.setEditable(false);
         logArea.setFont(mono(11));
         logArea.setLineWrap(false);
-        DefaultCaret caret = (DefaultCaret) logArea.getCaret();
-        caret.setUpdatePolicy(DefaultCaret.ALWAYS_UPDATE);
-        JScrollPane sp = new JScrollPane(logArea,
-                JScrollPane.VERTICAL_SCROLLBAR_ALWAYS,
-                JScrollPane.HORIZONTAL_SCROLLBAR_AS_NEEDED);
-        sp.setPreferredSize(new Dimension(500, 600));
-        p.add(sp);
+        logScroll.setPreferredSize(new Dimension(520, 600));
+        p.add(logScroll);
 
-        JLabel hint = new JLabel("Shows every log line emitted by the extension. "
-                + "Tick 'tool calls only' to keep only [tool] entries.");
+        JLabel hint = new JLabel("Autoscrolls while you stay at the bottom. "
+                + "Scroll up to pin; 'Jump to end' snaps back.");
         hint.setFont(hint.getFont().deriveFont(Font.PLAIN, 11f));
         hint.setForeground(Color.GRAY);
         p.add(gap(4));
@@ -162,11 +158,24 @@ public final class McpTab {
         return p;
     }
 
+    private boolean isLogAtBottom() {
+        JScrollBar bar = logScroll.getVerticalScrollBar();
+        return bar.getValue() + bar.getVisibleAmount() >= bar.getMaximum() - 20;
+    }
+
+    private void scrollLogToBottom() {
+        SwingUtilities.invokeLater(() -> {
+            JScrollBar bar = logScroll.getVerticalScrollBar();
+            bar.setValue(bar.getMaximum());
+        });
+    }
+
     private void onLogLine(String line) {
         SwingUtilities.invokeLater(() -> {
             if (toolsOnlyFilter.isSelected() && !line.contains("[tool]")) return;
+            boolean wasAtBottom = isLogAtBottom();
+
             logArea.append(line + "\n");
-            // Trim to the last LOG_MAX_LINES lines.
             int total = logArea.getLineCount();
             if (total > LOG_MAX_LINES) {
                 try {
@@ -174,24 +183,34 @@ public final class McpTab {
                     logArea.replaceRange("", 0, endOffset);
                 } catch (javax.swing.text.BadLocationException ignored) {}
             }
+
+            if (wasAtBottom) scrollLogToBottom();
         });
     }
 
-    // ========================================================================
-    //  Right pane: config
-    // ========================================================================
+    // --- right pane: tabbed config -----------------------------------------
 
-    private JPanel buildConfigPanel(Config config, ToolRegistry registry,
-                                    Path tokenFile, Path logFile) {
+    private JTabbedPane buildConfigTabs(Config config, ToolRegistry registry,
+                                        Path tokenFile, Path logFile) {
+        JTabbedPane tabs = new JTabbedPane();
+        tabs.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+        tabs.addTab("Status",         buildStatusTab(config, registry, tokenFile, logFile));
+        tabs.addTab("Bind & Auth",    buildBindAuthTab());
+        tabs.addTab("Client config",  buildClientConfigTab());
+        tabs.addTab("Tools",          buildToolsTab(registry));
+        return tabs;
+    }
+
+    private JPanel buildStatusTab(Config config, ToolRegistry registry,
+                                  Path tokenFile, Path logFile) {
         JPanel p = new JPanel();
         p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
         p.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
 
         p.add(title("Burp-MCP"));
-        p.add(subtle("A local MCP server for Burp Suite, inspired by ARTEX Kali-MCP."));
-        p.add(gap(12));
+        p.add(subtle("A local MCP server for Burp Suite."));
+        p.add(gap(14));
 
-        // --- server master switch ----------------------------------------
         p.add(bold("Server:"));
         p.add(gap(4));
         serverToggle.addActionListener(e -> toggleServer(serverToggle.isSelected()));
@@ -200,25 +219,23 @@ public final class McpTab {
         serverWarning.setForeground(Color.GRAY);
         p.add(gap(4));
         p.add(serverWarning);
-        p.add(gap(12));
+        p.add(gap(14));
 
-        // --- read-only status rows ---------------------------------------
         for (JTextField f : new JTextField[]{endpointField, bindField, authField, serverField}) {
             f.setEditable(false); f.setFont(mono(12));
         }
-        p.add(labeledRow("Endpoint",    endpointField));
-        p.add(labeledRow("Bind",        bindField));
-        p.add(labeledRow("Auth",        authField));
-        p.add(labeledRow("Server",      serverField));
-        p.add(infoRow("Tools",          String.valueOf(registry.size())));
-        p.add(infoRow("Scope",          config.enforceScope()
+        p.add(labeledRow("Endpoint", endpointField));
+        p.add(labeledRow("Bind",     bindField));
+        p.add(labeledRow("Auth",     authField));
+        p.add(labeledRow("Server",   serverField));
+        p.add(infoRow("Tools",       String.valueOf(registry.size())));
+        p.add(infoRow("Scope",       config.enforceScope()
                 ? "enforced (" + config.scopeMode() + ")"
                 : "not enforced"));
-        p.add(infoRow("Token file",     tokenFile.toString()));
+        p.add(infoRow("Token file",  tokenFile.toString()));
         p.add(logFileRow(logFile));
         p.add(gap(12));
 
-        // --- token row (show/hide/copy) ----------------------------------
         JTextField tokenField = new JTextField(mask(token));
         tokenField.setEditable(false);
         tokenField.setFont(mono(13));
@@ -236,12 +253,18 @@ public final class McpTab {
         tokRow.add(copyTok);
         tokRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
         p.add(tokRow);
-        p.add(gap(14));
 
-        // --- auth toggle --------------------------------------------------
+        p.add(Box.createVerticalGlue());
+        return p;
+    }
+
+    private JPanel buildBindAuthTab() {
+        JPanel p = new JPanel();
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        p.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+
         p.add(bold("Authentication:"));
         p.add(gap(4));
-        authToggle.setSelected(config.authRequired());
         authToggle.setToolTipText("Off = any client reaching the bind address can call tools. "
                 + "Only safe for trusted-network / local-only agents.");
         authToggle.addActionListener(e -> toggleAuth(authToggle.isSelected()));
@@ -250,13 +273,11 @@ public final class McpTab {
         authWarning.setForeground(Color.GRAY);
         p.add(gap(4));
         p.add(authWarning);
-        p.add(gap(14));
+        p.add(gap(18));
 
-        // --- bind host switcher -------------------------------------------
         p.add(bold("Bind host:"));
         p.add(gap(4));
         hostCombo.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
-        hostCombo.setSelectedItem(hostToOption(config.host()));
         hostCombo.addActionListener(e -> {
             String sel = (String) hostCombo.getSelectedItem();
             customHostField.setEnabled(CUSTOM.equals(sel));
@@ -270,8 +291,6 @@ public final class McpTab {
 
         customHostField.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
         customHostField.setFont(mono(12));
-        customHostField.setText(CUSTOM.equals(hostToOption(config.host())) ? config.host() : "");
-        customHostField.setEnabled(CUSTOM.equals(hostToOption(config.host())));
         p.add(gap(4));
         p.add(labeledRow("Custom", customHostField));
 
@@ -280,9 +299,9 @@ public final class McpTab {
                 + "If this fails for 0.0.0.0, Windows Firewall is almost certainly the cause.");
         testHealthzBtn.addActionListener(e -> testHealthz());
         testAuthBtn.setToolTipText("POST tools/list with the real bearer token. "
-                + "If this returns 401 the auth path is broken; if it returns the tool list, "
-                + "any 401 you see from an external client is a client-side header problem.");
+                + "HTTP 200 here proves the auth path works end-to-end.");
         testAuthBtn.addActionListener(e -> testAuth());
+
         JPanel buttonsRow = new JPanel();
         buttonsRow.setLayout(new BoxLayout(buttonsRow, BoxLayout.X_AXIS));
         buttonsRow.add(applyBindBtn);
@@ -292,7 +311,7 @@ public final class McpTab {
         buttonsRow.add(testAuthBtn);
         buttonsRow.add(Box.createHorizontalGlue());
         buttonsRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-        p.add(gap(4));
+        p.add(gap(6));
         p.add(buttonsRow);
 
         testResult.setFont(mono(11));
@@ -304,23 +323,30 @@ public final class McpTab {
         bindWarning.setForeground(Color.GRAY);
         p.add(gap(4));
         p.add(bindWarning);
-        p.add(gap(14));
 
-        // --- client config snippet (optional) -----------------------------
+        p.add(Box.createVerticalGlue());
+        return p;
+    }
+
+    private JPanel buildClientConfigTab() {
+        JPanel p = new JPanel();
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        p.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+
         p.add(bold("Client config (MCP) - optional, for hosted clients:"));
+        p.add(gap(6));
         snippetArea.setEditable(false);
         snippetArea.setFont(mono(12));
         snippetArea.setLineWrap(false);
         JScrollPane sp = new JScrollPane(snippetArea);
-        sp.setPreferredSize(new Dimension(500, 160));
-        sp.setMaximumSize(new Dimension(Integer.MAX_VALUE, 180));
+        sp.setPreferredSize(new Dimension(500, 240));
         p.add(sp);
 
         snippetReveal.setToolTipText("Off (default) shows '" + TOKEN_PLACEHOLDER
-                + "' in place of the real token. "
+                + "' instead of the real token. "
                 + "Turn on only when you need to copy a ready-to-use config.");
         snippetReveal.addActionListener(e -> applyConfigToFields(currentConfig));
-        JButton copyCfg = new JButton("Copy client config");
+        JButton copyCfg = new JButton("Copy to clipboard");
         copyCfg.addActionListener(e -> clipboard(snippetArea.getText()));
         JPanel snippetButtons = new JPanel();
         snippetButtons.setLayout(new BoxLayout(snippetButtons, BoxLayout.X_AXIS));
@@ -329,11 +355,27 @@ public final class McpTab {
         snippetButtons.add(copyCfg);
         snippetButtons.add(Box.createHorizontalGlue());
         snippetButtons.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-        p.add(gap(4));
+        p.add(gap(6));
         p.add(snippetButtons);
-        p.add(gap(14));
 
-        // --- tool list ----------------------------------------------------
+        JLabel note = new JLabel("For local-only agents this snippet is not required. "
+                + "Point your MCP client at the endpoint shown in Status.");
+        note.setFont(note.getFont().deriveFont(Font.PLAIN, 11f));
+        note.setForeground(Color.GRAY);
+        p.add(gap(10));
+        p.add(note);
+
+        p.add(Box.createVerticalGlue());
+        return p;
+    }
+
+    private JPanel buildToolsTab(ToolRegistry registry) {
+        JPanel p = new JPanel();
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        p.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+
+        p.add(bold("Registered tools (" + registry.size() + "):"));
+        p.add(gap(6));
         StringBuilder tools = new StringBuilder();
         registry.all().forEach(t -> tools.append(String.format(
                 "%-34s %s%n", t.name(), oneLiner(t.description()))));
@@ -341,16 +383,13 @@ public final class McpTab {
         toolList.setEditable(false);
         toolList.setFont(mono(12));
         JScrollPane tsp = new JScrollPane(toolList);
-        tsp.setPreferredSize(new Dimension(500, 260));
-        p.add(bold("Registered tools:"));
+        tsp.setPreferredSize(new Dimension(500, 500));
         p.add(tsp);
 
         return p;
     }
 
-    // ========================================================================
-    //  Callback handlers
-    // ========================================================================
+    // --- callbacks ----------------------------------------------------------
 
     private void toggleServer(boolean on) {
         try { serverCallback.accept(on); }
@@ -391,9 +430,8 @@ public final class McpTab {
         else host = customHostField.getText().trim();
 
         if (host.isEmpty()) {
-            JOptionPane.showMessageDialog(root,
-                    "Custom host cannot be empty.", "Burp-MCP",
-                    JOptionPane.ERROR_MESSAGE);
+            JOptionPane.showMessageDialog(root, "Custom host cannot be empty.",
+                    "Burp-MCP", JOptionPane.ERROR_MESSAGE);
             return;
         }
         if ("0.0.0.0".equals(host)) {
@@ -437,6 +475,10 @@ public final class McpTab {
         testHealthzBtn.setEnabled(config.serverEnabled());
         testAuthBtn.setEnabled(config.serverEnabled());
 
+        hostCombo.setSelectedItem(hostToOption(config.host()));
+        customHostField.setText(CUSTOM.equals(hostToOption(config.host())) ? config.host() : "");
+        customHostField.setEnabled(CUSTOM.equals(hostToOption(config.host())));
+
         snippetArea.setText(clientConfig(config, token, snippetReveal.isSelected()));
         snippetArea.setCaretPosition(0);
 
@@ -448,8 +490,6 @@ public final class McpTab {
         authWarning.setForeground(config.authRequired() ? Color.GRAY : new Color(0xB04A00));
     }
 
-    /** POST a tools/list JSON-RPC call to /mcp with the real bearer token.
-     *  Lets the operator confirm auth works end-to-end without leaving Burp. */
     private void testAuth() {
         Config c = currentConfig;
         if (c == null) return;
@@ -473,9 +513,7 @@ public final class McpTab {
                             .header("Accept", "application/json, text/event-stream")
                             .POST(java.net.http.HttpRequest.BodyPublishers.ofString(
                                     "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}"));
-                    if (c.authRequired()) {
-                        builder.header("Authorization", "Bearer " + token);
-                    }
+                    if (c.authRequired()) builder.header("Authorization", "Bearer " + token);
                     var resp = client.send(builder.build(),
                             java.net.http.HttpResponse.BodyHandlers.ofString());
                     status = resp.statusCode();
@@ -503,7 +541,6 @@ public final class McpTab {
         }.execute();
     }
 
-    /** GET /healthz against the current bind, off the EDT. */
     private void testHealthz() {
         Config c = currentConfig;
         if (c == null) return;
@@ -519,8 +556,7 @@ public final class McpTab {
             @Override protected String doInBackground() {
                 try {
                     var client = java.net.http.HttpClient.newBuilder()
-                            .connectTimeout(java.time.Duration.ofSeconds(3))
-                            .build();
+                            .connectTimeout(java.time.Duration.ofSeconds(3)).build();
                     var req = java.net.http.HttpRequest.newBuilder()
                             .uri(java.net.URI.create(url))
                             .timeout(java.time.Duration.ofSeconds(3))
@@ -555,9 +591,7 @@ public final class McpTab {
         }.execute();
     }
 
-    // ========================================================================
-    //  helpers
-    // ========================================================================
+    // --- helpers ------------------------------------------------------------
 
     private static String hostToOption(String host) {
         if ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host)) return LOCAL;
@@ -570,9 +604,6 @@ public final class McpTab {
         return token.substring(0, 4) + TOKEN_MASK_MIDDLE + token.substring(token.length() - 4);
     }
 
-    /** Client-config snippet. Omits Authorization header when auth is off.
-     *  When auth is on, masks the token with a placeholder unless the user
-     *  explicitly flips the 'show token in snippet' checkbox. */
     private static String clientConfig(Config c, String token, boolean revealToken) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\n  \"mcpServers\": {\n    \"burp\": {\n")
@@ -587,10 +618,7 @@ public final class McpTab {
         } else {
             sb.append("\n");
         }
-        sb.append("      }\n")
-          .append("    }\n")
-          .append("  }\n")
-          .append("}\n");
+        sb.append("      }\n    }\n  }\n}\n");
         return sb.toString();
     }
 

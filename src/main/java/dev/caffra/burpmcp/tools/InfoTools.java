@@ -14,7 +14,7 @@ import java.util.function.Supplier;
 
 /**
  * Agent-facing introspection: version, config, tool count, Burp version,
- * uptime. Mirrors Kali-MCP's {@code lab_status}/{@code lab_info} so an
+ * uptime. Equivalent of {@code lab_status}/{@code lab_info} so an
  * agent that already knows how to open a lab here with a self-check has
  * the same hook for Burp-MCP.
  */

@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * <p>When {@code enforce_scope} is false, {@link #check} always passes — same
- * knob and same semantics as Kali-MCP. The input URL is always validated
+ * knob and simple semantics. The input URL is always validated
  * (http/https, no injection chars) regardless of mode.
  */
 public final class ScopeGuard {

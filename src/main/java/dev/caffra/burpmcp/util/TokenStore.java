@@ -14,7 +14,7 @@ import static java.nio.file.StandardOpenOption.WRITE;
 /**
  * Loads or creates the bearer token Burp-MCP uses to authenticate /mcp calls.
  *
- * Mirrors the Kali-MCP convention: a single token file at $HOME/.burp-mcp/mcp.token,
+ * A single token file at $HOME/.burp-mcp/mcp.token,
  * 0600 where the OS supports it, generated with 32 bytes of {@link SecureRandom}
  * and encoded url-safe.
  */
