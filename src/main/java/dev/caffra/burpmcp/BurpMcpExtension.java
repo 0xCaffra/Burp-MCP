@@ -16,6 +16,7 @@ import dev.caffra.burpmcp.tools.ProxyTools;
 import dev.caffra.burpmcp.tools.RepeaterIntruderTools;
 import dev.caffra.burpmcp.tools.ScannerTools;
 import dev.caffra.burpmcp.tools.ScopeTools;
+import dev.caffra.burpmcp.tools.SequencerTools;
 import dev.caffra.burpmcp.tools.SitemapTools;
 import dev.caffra.burpmcp.ui.McpTab;
 import dev.caffra.burpmcp.util.BurpMcpLogger;
@@ -32,7 +33,7 @@ import java.nio.file.Path;
 public final class BurpMcpExtension implements BurpExtension {
 
     public static final String NAME = "Burp-MCP";
-    public static final String VERSION = "1.0.0";
+    public static final String VERSION = "1.1.0";
 
     private final Object lifecycleLock = new Object();
     private Path home;
@@ -73,6 +74,7 @@ public final class BurpMcpExtension implements BurpExtension {
         AnnotationTools.register(registry, api);
         ExportTools.register(registry, api);
         RepeaterIntruderTools.register(registry, api);
+        SequencerTools.register(registry, api, scope);
 
         log.info("[init] registered " + registry.size() + " tools");
 

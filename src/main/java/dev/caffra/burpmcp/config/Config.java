@@ -150,7 +150,7 @@ public final class Config {
             Path tmp = home.resolve("config.json.tmp");
 
             JsonObject obj = new JsonObject();
-            obj.addProperty("version", "1.0.0");
+            obj.addProperty("version", "1.1.0");
             obj.addProperty("host", host);
             obj.addProperty("port", port);
             obj.addProperty("endpoint", endpoint());

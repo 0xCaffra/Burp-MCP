@@ -1,6 +1,6 @@
 # Burp-MCP
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 
 A local MCP server for **Burp Suite**, delivered as a Burp extension. One `.jar`
 in Burp's Extender tab and you get a streamable-HTTP MCP endpoint that exposes
@@ -54,6 +54,8 @@ extension that:
 | `export_curl` | export | Render a history request as a curl command |
 | `send_to_repeater` | send | Open a history item in a new Repeater tab |
 | `send_to_intruder` | send | Send a history item to Intruder |
+| `sequencer_analyze` | sequencer | Randomness stats on a provided token array (entropy, compression, duplicates, verdict) |
+| `sequencer_collect` | sequencer | Replay a request N times, extract a token by regex, run `sequencer_analyze` |
 
 Every tool returns a JSON envelope:
 
@@ -87,7 +89,7 @@ The repo ships the Gradle Wrapper under [`wrapper/`](wrapper/) with both
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Microsoft\jdk-17.0.21.103-hotspot"
 .\gradlew.bat shadowJar
-# -> build/libs/burp-mcp-1.0.0.jar
+# -> build/libs/burp-mcp-1.1.0.jar
 ```
 
 **Linux / macOS (bash):**
@@ -96,7 +98,7 @@ $env:JAVA_HOME = "C:\Program Files\Microsoft\jdk-17.0.21.103-hotspot"
 export JAVA_HOME=$(readlink -f $(which java) | sed 's:/bin/java::')
 chmod +x gradlew   # once, after a fresh clone
 ./gradlew shadowJar
-# -> build/libs/burp-mcp-1.0.0.jar
+# -> build/libs/burp-mcp-1.1.0.jar
 ```
 
 The `shadowJar` task bundles and relocates Gson so the extension never clashes
