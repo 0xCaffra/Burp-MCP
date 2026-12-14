@@ -19,13 +19,15 @@ import dev.caffra.burpmcp.tools.ScopeTools;
 import dev.caffra.burpmcp.tools.SitemapTools;
 import dev.caffra.burpmcp.ui.McpTab;
 import dev.caffra.burpmcp.util.BurpMcpLogger;
+import dev.caffra.burpmcp.util.TlsStore;
 import dev.caffra.burpmcp.util.TokenStore;
 
+import javax.net.ssl.SSLContext;
 import java.nio.file.Path;
 
 /**
  * Burp-MCP extension entry point. Owns the lifecycle of the HTTP server
- * and routes bind/auth/server-enable changes from the UI through here.
+ * and routes bind/auth/tls/server-enable changes from the UI through here.
  */
 public final class BurpMcpExtension implements BurpExtension {
 
@@ -35,6 +37,7 @@ public final class BurpMcpExtension implements BurpExtension {
     private final Object lifecycleLock = new Object();
     private Path home;
     private String token;
+    private String keystorePassword;
     private Logging burpLog;
     private BurpMcpLogger log;
     private ToolRegistry registry;
@@ -73,6 +76,8 @@ public final class BurpMcpExtension implements BurpExtension {
 
         log.info("[init] registered " + registry.size() + " tools");
 
+        if (config.tlsEnabled()) ensureKeystoreReady();
+
         if (config.serverEnabled()) {
             try {
                 startServer();
@@ -85,15 +90,15 @@ public final class BurpMcpExtension implements BurpExtension {
         }
 
         uiTab = new McpTab(config, token, registry, TokenStore.tokenFile(home),
-                log.logFile(), log, this::rebindTo, this::setAuthRequired,
-                this::setServerEnabled);
+                log.logFile(), log,
+                this::rebindTo, this::setAuthRequired, this::setServerEnabled,
+                this::setTlsEnabled, this::regenerateKeystore,
+                this::certFingerprintOrNull);
         api.userInterface().registerSuiteTab("Burp-MCP", uiTab.component());
 
         api.extension().registerUnloadingHandler(this::shutdown);
     }
 
-    /** Stop the current server (if any) and bring one up on the new host.
-     *  Persists the change to config.json so it survives reloads. */
     public void rebindTo(String newHost) {
         synchronized (lifecycleLock) {
             if (newHost == null || newHost.isBlank()) {
@@ -104,7 +109,6 @@ public final class BurpMcpExtension implements BurpExtension {
                 return;
             }
             if (!config.serverEnabled()) {
-                // Just persist; the next enable will use the new host.
                 this.config = config.withHost(newHost);
                 this.config.save(home, burpLog);
                 log.info("[rebind] server disabled; recorded new host=" + newHost + " for next start");
@@ -113,9 +117,8 @@ public final class BurpMcpExtension implements BurpExtension {
             }
             log.info("[rebind] " + config.host() + " -> " + newHost);
             Config next = config.withHost(newHost);
-            McpHttpServer old = server;
-            String oldHost = old == null ? "127.0.0.1" : old.bindHost();
-            if (old != null) old.stop();
+            String oldHost = server == null ? "127.0.0.1" : server.bindHost();
+            if (server != null) server.stop();
 
             try {
                 this.config = next;
@@ -136,7 +139,6 @@ public final class BurpMcpExtension implements BurpExtension {
         }
     }
 
-    /** Enable or disable bearer-auth enforcement, restart the server, persist. */
     public void setAuthRequired(boolean newAuthRequired) {
         synchronized (lifecycleLock) {
             if (newAuthRequired == config.authRequired()) {
@@ -145,9 +147,7 @@ public final class BurpMcpExtension implements BurpExtension {
             }
             log.info("[auth] authRequired " + config.authRequired() + " -> " + newAuthRequired);
             Config next = config.withAuthRequired(newAuthRequired);
-            if (config.serverEnabled() && server != null) {
-                server.stop();
-            }
+            if (config.serverEnabled() && server != null) server.stop();
             try {
                 this.config = next;
                 if (next.serverEnabled()) startServer();
@@ -160,8 +160,6 @@ public final class BurpMcpExtension implements BurpExtension {
         }
     }
 
-    /** Master on/off for the HTTP server. Extension stays loaded; just the
-     *  listening socket comes up or goes down. */
     public void setServerEnabled(boolean enabled) {
         synchronized (lifecycleLock) {
             if (enabled == config.serverEnabled() && (enabled == (server != null))) {
@@ -172,14 +170,12 @@ public final class BurpMcpExtension implements BurpExtension {
             Config next = config.withServerEnabled(enabled);
             try {
                 if (!enabled) {
-                    if (server != null) {
-                        server.stop();
-                        server = null;
-                    }
+                    if (server != null) { server.stop(); server = null; }
                     this.config = next;
                     log.info("[server] stopped");
                 } else {
                     this.config = next;
+                    if (next.tlsEnabled()) ensureKeystoreReady();
                     startServer();
                 }
                 next.save(home, burpLog);
@@ -191,13 +187,104 @@ public final class BurpMcpExtension implements BurpExtension {
         }
     }
 
+    /** Enable or disable TLS. Enabling creates the keystore on first use. */
+    public void setTlsEnabled(boolean enabled) {
+        synchronized (lifecycleLock) {
+            if (enabled == config.tlsEnabled()) {
+                log.info("[tls] setting unchanged (tls=" + enabled + ")");
+                return;
+            }
+            log.info("[tls] " + config.tlsEnabled() + " -> " + enabled);
+            if (enabled) ensureKeystoreReady();
+
+            Config next = config.withTlsEnabled(enabled);
+            if (config.serverEnabled() && server != null) server.stop();
+            try {
+                this.config = next;
+                if (next.serverEnabled()) startServer();
+                next.save(home, burpLog);
+                if (uiTab != null) uiTab.onConfigChange(next);
+            } catch (Exception e) {
+                log.error("[tls] toggle failed: " + e);
+                throw new RuntimeException(e);
+            }
+        }
+    }
+
+    /** Generate a new TLS keypair/certificate. If TLS is live, restarts the
+     *  server so the new cert is served immediately. */
+    public void regenerateKeystore() {
+        synchronized (lifecycleLock) {
+            try {
+                if (keystorePassword == null) {
+                    keystorePassword = TlsStore.loadOrCreatePassword(home);
+                }
+                TlsStore.regenerate(home, keystorePassword, log);
+                if (config.tlsEnabled() && config.serverEnabled() && server != null) {
+                    log.info("[tls] restarting server to pick up new certificate");
+                    server.stop();
+                    startServer();
+                }
+                if (uiTab != null) uiTab.onConfigChange(config);
+            } catch (Exception e) {
+                log.error("[tls] regenerate failed: " + e);
+                throw new RuntimeException(e);
+            }
+        }
+    }
+
+    /** UI helper: current certificate SHA-256 fingerprint, or null if unavailable. */
+    public String certFingerprintOrNull() {
+        try {
+            if (keystorePassword == null || !TlsStore.exists(home)) return null;
+            return TlsStore.fingerprint(home, keystorePassword);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void ensureKeystoreReady() {
+        try {
+            if (keystorePassword == null) {
+                keystorePassword = TlsStore.loadOrCreatePassword(home);
+            }
+            if (!TlsStore.exists(home)) {
+                log.info("[tls] no keystore found; generating a self-signed certificate");
+                TlsStore.regenerate(home, keystorePassword, log);
+            }
+        } catch (Exception e) {
+            log.error("[tls] keystore setup failed: " + e);
+            throw new RuntimeException(e);
+        }
+    }
+
     private void startServer() throws java.io.IOException {
-        server = new McpHttpServer(config, token, registry, log);
+        SSLContext ssl = null;
+        if (config.tlsEnabled()) {
+            try {
+                ssl = TlsStore.sslContext(home, keystorePassword);
+            } catch (Exception e) {
+                throw new java.io.IOException("TLS context build failed: " + e, e);
+            }
+        }
+        server = new McpHttpServer(config, token, registry, log, ssl);
         server.start();
         log.info("[server] listening on " + config.endpoint()
                 + "  (" + registry.size() + " tools)");
         log.info("[server] token file: " + TokenStore.tokenFile(home));
         log.info("[server] log file:   " + log.logFile());
+
+        if (config.tlsEnabled()) {
+            try {
+                log.info("[server] TLS ON  cert=" + TlsStore.keystoreFile(home)
+                        + "  SHA-256=" + TlsStore.fingerprint(home, keystorePassword));
+            } catch (Exception e) {
+                log.warn("[server] TLS ON  (fingerprint unavailable: " + e + ")");
+            }
+        } else {
+            log.info("[server] TLS OFF (plain HTTP)");
+        }
+
         if (config.authRequired()) {
             String fingerprint = token.length() >= 8
                     ? token.substring(0, 4) + "..." + token.substring(token.length() - 4)

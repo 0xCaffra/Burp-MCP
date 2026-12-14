@@ -15,7 +15,7 @@ import java.util.List;
 /**
  * Runtime configuration loaded from $HOME/.burp-mcp/config.json.
  *
- * <p>A missing config file is fine — the server falls back to localhost:8900
+ * <p>A missing config file is fine -- the server falls back to localhost:8900
  * with no scope enforcement. A malformed file is loud (logged) and falls
  * closed to the defaults; it never crashes extension load.
  */
@@ -27,23 +27,26 @@ public final class Config {
     private final int port;
     private final boolean serverEnabled;
     private final boolean authRequired;
+    private final boolean tlsEnabled;
     private final boolean enforceScope;
     private final ScopeMode scopeMode;
     private final List<String> scope;
 
     public Config(String host, int port, boolean serverEnabled, boolean authRequired,
-                  boolean enforceScope, ScopeMode scopeMode, List<String> scope) {
+                  boolean tlsEnabled, boolean enforceScope, ScopeMode scopeMode,
+                  List<String> scope) {
         this.host = host;
         this.port = port;
         this.serverEnabled = serverEnabled;
         this.authRequired = authRequired;
+        this.tlsEnabled = tlsEnabled;
         this.enforceScope = enforceScope;
         this.scopeMode = scopeMode;
         this.scope = List.copyOf(scope);
     }
 
     public static Config defaults() {
-        return new Config("127.0.0.1", 8900, true, true, false, ScopeMode.BURP, List.of());
+        return new Config("127.0.0.1", 8900, true, true, false, false, ScopeMode.BURP, List.of());
     }
 
     public static Config loadOrCreate(Path home, Logging log) {
@@ -61,10 +64,11 @@ public final class Config {
             JsonObject obj = root.getAsJsonObject();
             String host = obj.has("host") ? obj.get("host").getAsString() : "127.0.0.1";
             int port = obj.has("port") ? obj.get("port").getAsInt() : 8900;
-            // auth_required defaults to TRUE if the key is missing — a safer default
-            // if someone copy-pastes a partial config.
             boolean authRequired = !obj.has("auth_required") || obj.get("auth_required").getAsBoolean();
             boolean serverEnabled = !obj.has("server_enabled") || obj.get("server_enabled").getAsBoolean();
+            // tls defaults to FALSE for backwards compat; opt-in is deliberate so
+            // existing clients don't break on an unannounced scheme flip.
+            boolean tlsEnabled = obj.has("tls") && obj.get("tls").getAsBoolean();
             boolean enforce = obj.has("enforce_scope") && obj.get("enforce_scope").getAsBoolean();
 
             ScopeMode mode = ScopeMode.BURP;
@@ -92,7 +96,8 @@ public final class Config {
                 log.logToError("[Burp-MCP] invalid port=" + port + "; using 8900");
                 port = 8900;
             }
-            return new Config(host, port, serverEnabled, authRequired, enforce, mode, entries);
+            return new Config(host, port, serverEnabled, authRequired, tlsEnabled,
+                    enforce, mode, entries);
         } catch (Exception e) {
             log.logToError("[Burp-MCP] config.json malformed (" + e + "); using defaults");
             return defaults();
@@ -103,35 +108,41 @@ public final class Config {
     public int port() { return port; }
     public boolean serverEnabled() { return serverEnabled; }
     public boolean authRequired() { return authRequired; }
+    public boolean tlsEnabled() { return tlsEnabled; }
     public boolean enforceScope() { return enforceScope; }
     public ScopeMode scopeMode() { return scopeMode; }
     public List<String> scope() { return scope; }
 
+    public String scheme() { return tlsEnabled ? "https" : "http"; }
+
     public String endpoint() {
-        return "http://" + host + ":" + port + "/mcp";
+        return scheme() + "://" + host + ":" + port + "/mcp";
     }
 
     // --- immutable updates --------------------------------------------------
 
     public Config withHost(String newHost) {
-        return new Config(newHost, port, serverEnabled, authRequired, enforceScope, scopeMode, scope);
+        return new Config(newHost, port, serverEnabled, authRequired, tlsEnabled, enforceScope, scopeMode, scope);
     }
 
     public Config withPort(int newPort) {
-        return new Config(host, newPort, serverEnabled, authRequired, enforceScope, scopeMode, scope);
+        return new Config(host, newPort, serverEnabled, authRequired, tlsEnabled, enforceScope, scopeMode, scope);
     }
 
     public Config withAuthRequired(boolean newAuthRequired) {
-        return new Config(host, port, serverEnabled, newAuthRequired, enforceScope, scopeMode, scope);
+        return new Config(host, port, serverEnabled, newAuthRequired, tlsEnabled, enforceScope, scopeMode, scope);
     }
 
     public Config withServerEnabled(boolean newServerEnabled) {
-        return new Config(host, port, newServerEnabled, authRequired, enforceScope, scopeMode, scope);
+        return new Config(host, port, newServerEnabled, authRequired, tlsEnabled, enforceScope, scopeMode, scope);
+    }
+
+    public Config withTlsEnabled(boolean newTlsEnabled) {
+        return new Config(host, port, serverEnabled, authRequired, newTlsEnabled, enforceScope, scopeMode, scope);
     }
 
     // --- persistence --------------------------------------------------------
 
-    /** Atomically write this config to {@code $home/config.json} (0600 on POSIX). */
     public void save(Path home, Logging log) {
         try {
             Files.createDirectories(home);
@@ -145,6 +156,7 @@ public final class Config {
             obj.addProperty("endpoint", endpoint());
             obj.addProperty("server_enabled", serverEnabled);
             obj.addProperty("auth_required", authRequired);
+            obj.addProperty("tls", tlsEnabled);
             obj.addProperty("enforce_scope", enforceScope);
             obj.addProperty("scope_mode", scopeMode.name().toLowerCase());
             JsonArray arr = new JsonArray();

@@ -17,6 +17,8 @@ build/
 # Secrets / local state
 mcp.token
 config.json
+server.p12
+server.p12.pass
 *.log
 logs/
 

@@ -67,7 +67,9 @@ public final class TokenStore {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }
 
-    private static void restrictPermissions(Path file) {
+    /** 0600 on POSIX, no-op on Windows (profile ACL applies). Exposed so
+     *  sibling stores (keystore, keystore-password) can use the same policy. */
+    public static void restrictPermissions(Path file) {
         try {
             Files.setPosixFilePermissions(file, Set.of(
                     java.nio.file.attribute.PosixFilePermission.OWNER_READ,

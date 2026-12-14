@@ -29,7 +29,9 @@ import java.awt.Font;
 import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.nio.file.Path;
+import java.security.cert.X509Certificate;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /**
  * Burp-MCP suite tab. Layout:
@@ -58,11 +60,19 @@ public final class McpTab {
     private final Consumer<String>  rebindCallback;
     private final Consumer<Boolean> authCallback;
     private final Consumer<Boolean> serverCallback;
+    private final Consumer<Boolean> tlsCallback;
+    private final Runnable          regenerateTlsCallback;
+    private final Supplier<String>  fingerprintSupplier;
+    private final JCheckBox         tlsToggle      = new JCheckBox("Enable TLS (HTTPS)");
+    private final JTextField        tlsFingerprint = new JTextField();
+    private final JTextField        tlsKeystorePath = new JTextField();
+    private final JLabel            tlsWarning     = new JLabel(" ");
 
-    private final JTextField endpointField = new JTextField();
-    private final JTextField bindField     = new JTextField();
-    private final JTextField authField     = new JTextField();
-    private final JTextField serverField   = new JTextField();
+    private final JTextField endpointField  = new JTextField();
+    private final JTextField bindField      = new JTextField();
+    private final JTextField authField      = new JTextField();
+    private final JTextField serverField    = new JTextField();
+    private final JTextField tlsStatusField = new JTextField();
     private final JTextArea  snippetArea   = new JTextArea();
     private final JLabel     bindWarning   = new JLabel(" ");
     private final JLabel     authWarning   = new JLabel(" ");
@@ -86,11 +96,17 @@ public final class McpTab {
                   Path logFile, BurpMcpLogger logger,
                   Consumer<String> rebindCallback,
                   Consumer<Boolean> authCallback,
-                  Consumer<Boolean> serverCallback) {
+                  Consumer<Boolean> serverCallback,
+                  Consumer<Boolean> tlsCallback,
+                  Runnable regenerateTlsCallback,
+                  Supplier<String> fingerprintSupplier) {
         this.token = token;
         this.rebindCallback = rebindCallback;
         this.authCallback = authCallback;
         this.serverCallback = serverCallback;
+        this.tlsCallback = tlsCallback;
+        this.regenerateTlsCallback = regenerateTlsCallback;
+        this.fingerprintSupplier = fingerprintSupplier;
 
         this.logScroll = new JScrollPane(logArea,
                 JScrollPane.VERTICAL_SCROLLBAR_ALWAYS,
@@ -196,9 +212,115 @@ public final class McpTab {
         tabs.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
         tabs.addTab("Status",         buildStatusTab(config, registry, tokenFile, logFile));
         tabs.addTab("Bind & Auth",    buildBindAuthTab());
+        tabs.addTab("TLS",            buildTlsTab());
         tabs.addTab("Client config",  buildClientConfigTab());
         tabs.addTab("Tools",          buildToolsTab(registry));
         return tabs;
+    }
+
+    // --- tab: TLS ----------------------------------------------------------
+
+    private JPanel buildTlsTab() {
+        JPanel p = new JPanel();
+        p.setLayout(new BoxLayout(p, BoxLayout.Y_AXIS));
+        p.setBorder(BorderFactory.createEmptyBorder(12, 12, 12, 12));
+
+        p.add(bold("Transport security:"));
+        p.add(gap(4));
+        tlsToggle.setToolTipText("Serve MCP over HTTPS using a self-signed certificate. "
+                + "Only meaningful for a LAN bind; on 127.0.0.1 the traffic never leaves the host.");
+        tlsToggle.addActionListener(e -> toggleTls(tlsToggle.isSelected()));
+        p.add(leftAlign(tlsToggle));
+        tlsWarning.setFont(tlsWarning.getFont().deriveFont(Font.PLAIN, 11f));
+        tlsWarning.setForeground(Color.GRAY);
+        p.add(gap(4));
+        p.add(tlsWarning);
+        p.add(gap(14));
+
+        for (JTextField f : new JTextField[]{tlsFingerprint, tlsKeystorePath}) {
+            f.setEditable(false); f.setFont(mono(12));
+        }
+        p.add(labeledRow("Keystore",    tlsKeystorePath));
+        p.add(labeledRow("Fingerprint", tlsFingerprint));
+        p.add(gap(10));
+
+        JButton copyFp = new JButton("Copy fingerprint");
+        copyFp.addActionListener(e -> clipboard(tlsFingerprint.getText()));
+        JButton regen = new JButton("Regenerate keystore");
+        regen.setToolTipText("Discard the current keypair/certificate and generate a new one. "
+                + "Any client that pinned the old fingerprint will need to re-pin.");
+        regen.addActionListener(e -> {
+            int ans = JOptionPane.showConfirmDialog(root,
+                    "This replaces the current self-signed certificate.\n"
+                            + "Any client that pinned the old fingerprint will need to re-pin.\n\n"
+                            + "Continue?",
+                    "Regenerate TLS keystore?",
+                    JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (ans != JOptionPane.YES_OPTION) return;
+            try {
+                regenerateTlsCallback.run();
+                refreshTlsFields();
+            } catch (RuntimeException ex) {
+                JOptionPane.showMessageDialog(root,
+                        "Regenerate failed: " + ex.getMessage(),
+                        "Burp-MCP", JOptionPane.ERROR_MESSAGE);
+            }
+        });
+        JPanel btns = new JPanel();
+        btns.setLayout(new BoxLayout(btns, BoxLayout.X_AXIS));
+        btns.add(copyFp);
+        btns.add(Box.createHorizontalStrut(8));
+        btns.add(regen);
+        btns.add(Box.createHorizontalGlue());
+        btns.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
+        p.add(btns);
+
+        JLabel note = new JLabel("<html>Self-signed: clients either pin this SHA-256 fingerprint,<br>"
+                + "add the cert to their trust store, or use an --insecure-style flag.<br>"
+                + "<i>On 127.0.0.1 HTTPS buys you nothing -- loopback is already private.</i></html>");
+        note.setFont(note.getFont().deriveFont(Font.PLAIN, 11f));
+        note.setForeground(Color.GRAY);
+        p.add(gap(12));
+        p.add(note);
+
+        p.add(Box.createVerticalGlue());
+        return p;
+    }
+
+    private void toggleTls(boolean on) {
+        if (on) {
+            int ans = JOptionPane.showConfirmDialog(root,
+                    "Enabling TLS will generate a self-signed certificate on first use\n"
+                            + "and restart the server as HTTPS on the same port.\n\n"
+                            + "Clients will need to accept the self-signed cert (pin the\n"
+                            + "fingerprint, import the cert, or use an insecure-mode flag).\n\n"
+                            + "Continue?",
+                    "Enable TLS?",
+                    JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+            if (ans != JOptionPane.YES_OPTION) {
+                tlsToggle.setSelected(false);
+                return;
+            }
+        }
+        try {
+            tlsCallback.accept(on);
+            refreshTlsFields();
+        } catch (RuntimeException ex) {
+            JOptionPane.showMessageDialog(root,
+                    "TLS toggle failed: " + ex.getMessage(),
+                    "Burp-MCP", JOptionPane.ERROR_MESSAGE);
+            tlsToggle.setSelected(!on);
+        }
+    }
+
+    private void refreshTlsFields() {
+        Path home = java.nio.file.Paths.get(System.getProperty("user.home"), ".burp-mcp");
+        String override = System.getenv("BURP_MCP_HOME");
+        if (override != null && !override.isBlank()) home = java.nio.file.Paths.get(override);
+        Path ks = home.resolve("server.p12");
+        tlsKeystorePath.setText(ks.toString());
+        String fp = fingerprintSupplier == null ? null : fingerprintSupplier.get();
+        tlsFingerprint.setText(fp == null ? "(no keystore yet)" : fp);
     }
 
     private JPanel buildStatusTab(Config config, ToolRegistry registry,
@@ -221,12 +343,13 @@ public final class McpTab {
         p.add(serverWarning);
         p.add(gap(14));
 
-        for (JTextField f : new JTextField[]{endpointField, bindField, authField, serverField}) {
+        for (JTextField f : new JTextField[]{endpointField, bindField, authField, serverField, tlsStatusField}) {
             f.setEditable(false); f.setFont(mono(12));
         }
         p.add(labeledRow("Endpoint", endpointField));
         p.add(labeledRow("Bind",     bindField));
         p.add(labeledRow("Auth",     authField));
+        p.add(labeledRow("TLS",      tlsStatusField));
         p.add(labeledRow("Server",   serverField));
         p.add(infoRow("Tools",       String.valueOf(registry.size())));
         p.add(infoRow("Scope",       config.enforceScope()
@@ -462,6 +585,7 @@ public final class McpTab {
         endpointField.setText(config.endpoint());
         bindField.setText(config.host() + ":" + config.port());
         authField.setText(config.authRequired() ? "bearer token REQUIRED" : "disabled (no auth)");
+        tlsStatusField.setText(config.tlsEnabled() ? "HTTPS (self-signed)" : "plain HTTP");
         serverField.setText(config.serverEnabled() ? "listening" : "stopped");
 
         serverToggle.setSelected(config.serverEnabled());
@@ -488,13 +612,28 @@ public final class McpTab {
                 : "Warning: anyone who can reach " + config.host() + ":" + config.port()
                         + " can call tools without a token. Trusted network only.");
         authWarning.setForeground(config.authRequired() ? Color.GRAY : new Color(0xB04A00));
+
+        tlsToggle.setSelected(config.tlsEnabled());
+        tlsToggle.setText(config.tlsEnabled() ? "TLS ON  (HTTPS)" : "Enable TLS (HTTPS)");
+        if (config.tlsEnabled() && "127.0.0.1".equals(config.host())) {
+            tlsWarning.setText("TLS on 127.0.0.1 adds no confidentiality (loopback is private). "
+                    + "Enable for a LAN bind only.");
+            tlsWarning.setForeground(new Color(0xB04A00));
+        } else if (config.tlsEnabled()) {
+            tlsWarning.setText("Clients must accept this self-signed cert. "
+                    + "Copy the fingerprint below for pinning.");
+            tlsWarning.setForeground(Color.GRAY);
+        } else {
+            tlsWarning.setText(" ");
+        }
+        refreshTlsFields();
     }
 
     private void testAuth() {
         Config c = currentConfig;
         if (c == null) return;
         String probeHost = "0.0.0.0".equals(c.host()) ? "127.0.0.1" : c.host();
-        String url = "http://" + probeHost + ":" + c.port() + "/mcp";
+        String url = c.scheme() + "://" + probeHost + ":" + c.port() + "/mcp";
         testResult.setForeground(Color.GRAY);
         testResult.setText("POST " + url + " (tools/list) ...");
 
@@ -504,8 +643,10 @@ public final class McpTab {
 
             @Override protected String doInBackground() {
                 try {
-                    var client = java.net.http.HttpClient.newBuilder()
-                            .connectTimeout(java.time.Duration.ofSeconds(3)).build();
+                    var cb = java.net.http.HttpClient.newBuilder()
+                            .connectTimeout(java.time.Duration.ofSeconds(3));
+                    if (c.tlsEnabled()) cb.sslContext(trustAllSslContext());
+                    var client = cb.build();
                     var builder = java.net.http.HttpRequest.newBuilder()
                             .uri(java.net.URI.create(url))
                             .timeout(java.time.Duration.ofSeconds(5))
@@ -545,7 +686,7 @@ public final class McpTab {
         Config c = currentConfig;
         if (c == null) return;
         String probeHost = "0.0.0.0".equals(c.host()) ? "127.0.0.1" : c.host();
-        String url = "http://" + probeHost + ":" + c.port() + "/healthz";
+        String url = c.scheme() + "://" + probeHost + ":" + c.port() + "/healthz";
         testResult.setForeground(Color.GRAY);
         testResult.setText("testing " + url + " ...");
 
@@ -555,8 +696,10 @@ public final class McpTab {
 
             @Override protected String doInBackground() {
                 try {
-                    var client = java.net.http.HttpClient.newBuilder()
-                            .connectTimeout(java.time.Duration.ofSeconds(3)).build();
+                    var cb = java.net.http.HttpClient.newBuilder()
+                            .connectTimeout(java.time.Duration.ofSeconds(3));
+                    if (c.tlsEnabled()) cb.sslContext(trustAllSslContext());
+                    var client = cb.build();
                     var req = java.net.http.HttpRequest.newBuilder()
                             .uri(java.net.URI.create(url))
                             .timeout(java.time.Duration.ofSeconds(3))
@@ -706,5 +849,22 @@ public final class McpTab {
         if (s == null) return "";
         String one = s.replace("\n", " ").trim();
         return one.length() <= 90 ? one : one.substring(0, 87) + "...";
+    }
+
+    /** Trust-all SSLContext used ONLY for the in-tab self-test buttons --
+     *  the test hits the extension's own self-signed server from the same
+     *  JVM, so cert validation would just loop back on us. Never exposed to
+     *  tools or the extension's own server socket. */
+    private static javax.net.ssl.SSLContext trustAllSslContext() throws Exception {
+        javax.net.ssl.TrustManager[] trustAll = new javax.net.ssl.TrustManager[]{
+                new javax.net.ssl.X509TrustManager() {
+                    @Override public void checkClientTrusted(X509Certificate[] chain, String auth) {}
+                    @Override public void checkServerTrusted(X509Certificate[] chain, String auth) {}
+                    @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                }
+        };
+        javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+        ctx.init(null, trustAll, new java.security.SecureRandom());
+        return ctx;
     }
 }

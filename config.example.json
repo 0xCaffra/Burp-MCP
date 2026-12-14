@@ -5,6 +5,7 @@
     "endpoint": "http://127.0.0.1:8900/mcp",
     "server_enabled": true,
     "auth_required": true,
+    "tls": false,
     "enforce_scope": false,
     "scope_mode": "burp",
     "scope": [

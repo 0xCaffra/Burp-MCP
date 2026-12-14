@@ -5,12 +5,15 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.sun.net.httpserver.HttpsConfigurator;
+import com.sun.net.httpserver.HttpsServer;
 import dev.caffra.burpmcp.config.Config;
 import dev.caffra.burpmcp.mcp.McpProtocol;
 import dev.caffra.burpmcp.mcp.ToolRegistry;
 import dev.caffra.burpmcp.util.BurpMcpLogger;
 import dev.caffra.burpmcp.util.Json;
 
+import javax.net.ssl.SSLContext;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -40,22 +43,35 @@ public final class McpHttpServer {
     private final int tokenLength;
     private final McpProtocol protocol;
     private final BurpMcpLogger log;
+    private final SSLContext tlsContext;
 
     private HttpServer server;
 
-    public McpHttpServer(Config config, String token, ToolRegistry registry, BurpMcpLogger log) {
+    public McpHttpServer(Config config, String token, ToolRegistry registry,
+                         BurpMcpLogger log, SSLContext tlsContext) {
         this.config = config;
         this.tokenDigest = sha256(token);
         this.tokenPrefix = token == null || token.length() < 4 ? "****" : token.substring(0, 4);
         this.tokenLength = token == null ? 0 : token.length();
         this.protocol = new McpProtocol(registry, log);
         this.log = log;
+        this.tlsContext = tlsContext;
     }
 
     public String bindHost() { return config.host(); }
 
     public void start() throws IOException {
-        server = HttpServer.create(new InetSocketAddress(config.host(), config.port()), 32);
+        InetSocketAddress addr = new InetSocketAddress(config.host(), config.port());
+        if (config.tlsEnabled()) {
+            if (tlsContext == null) {
+                throw new IOException("TLS enabled in config but no SSLContext supplied");
+            }
+            HttpsServer https = HttpsServer.create(addr, 32);
+            https.setHttpsConfigurator(new HttpsConfigurator(tlsContext));
+            server = https;
+        } else {
+            server = HttpServer.create(addr, 32);
+        }
         server.createContext("/healthz", this::healthz);
         server.createContext("/mcp", this::mcp);
         server.setExecutor(Executors.newFixedThreadPool(8, r -> {

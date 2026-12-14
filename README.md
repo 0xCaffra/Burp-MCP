@@ -8,8 +8,9 @@ Burp's proxy, scope, scanner, collaborator, repeater and intruder to any MCP
 client (Claude Code, Claude Desktop, cline, continue.dev, local agents, ...).
 
 Designed for **trusted-network / local-only** setups: optional bearer auth,
-localhost bind by default, a master server on/off switch, an in-tab live log,
-and three one-click round-trip probes (`/healthz`, `/mcp` with auth, LAN).
+localhost bind by default, a master server on/off switch, optional TLS with a
+self-signed certificate and in-tab fingerprint, an in-tab live log, and
+one-click round-trip probes (`/healthz`, `/mcp` with auth).
 
 Use only within isolated and authorised testing environments.
 
@@ -132,6 +133,10 @@ A horizontal split:
     when turning off) and a bind-host switcher (`127.0.0.1` / `0.0.0.0` /
     custom) with **Apply (restart server)**, **Test /healthz** and
     **Test /mcp (auth)**.
+  - **TLS** -- `Enable TLS (HTTPS)` toggle, keystore path, SHA-256 certificate
+    fingerprint (for client pinning), **Copy fingerprint** and
+    **Regenerate keystore** buttons. First enable generates a self-signed
+    cert covering `localhost`, `127.0.0.1`, and your local LAN IPs.
   - **Client config** -- the MCP JSON snippet for hosted clients. The bearer
     token is masked with a `<paste-bearer-token-here>` placeholder by default;
     tick **show token in snippet** only when you need a ready-to-paste config.
@@ -190,6 +195,47 @@ curl -X POST http://127.0.0.1:8900/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
+## TLS (HTTPS)
+
+Optional. Flip **Enable TLS (HTTPS)** on the **TLS** tab and Burp-MCP:
+
+1. generates a 2048-bit RSA key-pair with a self-signed SHA-256 certificate
+   covering `DNS:localhost`, `IP:127.0.0.1` and every local non-loopback IPv4
+   address;
+2. stores the keystore as PKCS#12 at `$HOME/.burp-mcp/server.p12` (0600 on
+   POSIX) with a random password at `server.p12.pass`;
+3. restarts the server as HTTPS on the same port -- the **Endpoint** flips
+   to `https://...` automatically and the **Client config** snippet follows.
+
+**Why you probably don't need it.** On `127.0.0.1` HTTPS buys you nothing:
+loopback traffic never touches a wire, there is no listener to sniff. Enable
+TLS **only when you also bind to 0.0.0.0** and your bearer token (or the
+tool-call bodies) would otherwise cross a LAN in plaintext.
+
+**Client side.** Because the cert is self-signed, your MCP client has to
+either:
+- **Pin the fingerprint** -- `TLS` tab -> **Copy fingerprint** -> paste into
+  the client's cert-pinning config. Most agent clients (cline, continue.dev,
+  local Python/Node agents) can accept a fingerprint.
+- **Trust the cert** -- import `~/.burp-mcp/server.p12` (or export the
+  public cert with `openssl pkcs12 -in server.p12 -nokeys`) into your OS or
+  client trust store.
+- **Disable verification** -- fine for curl debugging (`curl --insecure`),
+  not fine for a long-running agent on a real network.
+
+**Regenerating** on the TLS tab replaces the keypair and restarts the
+server. Any client pinning the old fingerprint needs to re-pin.
+
+**Debug curl:**
+
+```bash
+curl --insecure https://127.0.0.1:8900/healthz
+curl --insecure -X POST https://127.0.0.1:8900/mcp \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <paste token>" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
 ## Opening the firewall (Windows, bind 0.0.0.0)
 
 On Windows, binding to `0.0.0.0` makes the port listen on all interfaces but
@@ -223,6 +269,7 @@ Optional config file at `$HOME/.burp-mcp/config.json`
     "port": 8900,
     "server_enabled": true,
     "auth_required": true,
+    "tls": false,
     "enforce_scope": false,
     "scope_mode": "burp",
     "scope": ["127.0.0.1", "10.0.2.0/24", "target.lab"]
@@ -233,6 +280,9 @@ Optional config file at `$HOME/.burp-mcp/config.json`
   started. Flip from the **Status** tab.
 - `auth_required` -- when true (default), every `/mcp` request must carry the
   bearer token. Set to false only in trusted-network / local-only setups.
+- `tls` -- when true, serve over HTTPS using the self-signed keystore at
+  `~/.burp-mcp/server.p12` (auto-generated on first enable). Flip from the
+  **TLS** tab; the endpoint URL switches scheme automatically.
 - `enforce_scope` -- when true, any tool that targets a URL refuses out-of-scope
   URLs before calling into Burp.
 - `scope_mode` -- `burp` delegates to Burp's own Target -> Scope (the usual
@@ -329,6 +379,9 @@ What is logged:
 - Deny-by-default bearer auth guards every path except `/healthz`.
 - Token compare runs on SHA-256 digests with constant-time equality
   (`MessageDigest.isEqual`), so neither length nor contents leak through timing.
+- Optional TLS (self-signed) when binding to a LAN. Private key stays in
+  `~/.burp-mcp/server.p12` (0600 on POSIX), keystore password at
+  `server.p12.pass`. On loopback TLS adds no security; the UI warns about this.
 - Request body is capped at 2 MiB; response bodies returned by tools are
   excerpted (configurable per call).
 - With `enforce_scope: true` and `scope_mode: "burp"`, the server never touches
@@ -339,7 +392,7 @@ What is logged:
 |  | Burp-MCP (this) | PortSwigger Burp MCP |
 | --- | --- | --- |
 | Install | one `.jar` in Burp | separate server / cloud config |
-| Transport | streamable HTTP (localhost) | SSE, cloud-oriented |
+| Transport | streamable HTTP (localhost), optional TLS | SSE, cloud-oriented |
 | Auth | bearer token (file, 0600), optional | account / cloud |
 | Local-first | yes | partial |
 | Envelope | `{ok, tool, summary, data, duration_ms}` | ad-hoc |
