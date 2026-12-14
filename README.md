@@ -132,9 +132,11 @@ A horizontal split:
     scope state, token file path, log file path (with **Open folder**), and the
     bearer token with a **show** reveal and **Copy**.
   - **Bind & Auth** -- `Require bearer token` toggle (asks for confirmation
-    when turning off) and a bind-host switcher (`127.0.0.1` / `0.0.0.0` /
-    custom) with **Apply (restart server)**, **Test /healthz** and
-    **Test /mcp (auth)**.
+    when turning off), a bind-host switcher (`127.0.0.1` / `0.0.0.0` /
+    custom), and an editable **Port** field (1..65535; warns before
+    binding a privileged port under 1024). **Apply (restart server)**
+    picks up host + port together and rolls back on failure.
+    **Test /healthz** and **Test /mcp (auth)** probe the running server.
   - **TLS** -- `Enable TLS (HTTPS)` toggle, keystore path, SHA-256 certificate
     fingerprint (for client pinning), **Copy fingerprint** and
     **Regenerate keystore** buttons. First enable generates a self-signed
@@ -197,46 +199,115 @@ curl -X POST http://127.0.0.1:8900/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-## TLS (HTTPS)
+## TLS (HTTPS) - step by step
 
-Optional. Flip **Enable TLS (HTTPS)** on the **TLS** tab and Burp-MCP:
+Optional. On `127.0.0.1` HTTPS buys you nothing (loopback traffic never
+touches a wire), so enable TLS **only when you also bind to 0.0.0.0** or a
+LAN IP. Here's the full walk-through.
 
-1. generates a 2048-bit RSA key-pair with a self-signed SHA-256 certificate
-   covering `DNS:localhost`, `IP:127.0.0.1` and every local non-loopback IPv4
-   address;
-2. stores the keystore as PKCS#12 at `$HOME/.burp-mcp/server.p12` (0600 on
-   POSIX) with a random password at `server.p12.pass`;
-3. restarts the server as HTTPS on the same port -- the **Endpoint** flips
-   to `https://...` automatically and the **Client config** snippet follows.
+### 1. Enable TLS in the UI
 
-**Why you probably don't need it.** On `127.0.0.1` HTTPS buys you nothing:
-loopback traffic never touches a wire, there is no listener to sniff. Enable
-TLS **only when you also bind to 0.0.0.0** and your bearer token (or the
-tool-call bodies) would otherwise cross a LAN in plaintext.
+1. Open the **Burp-MCP** suite tab.
+2. Click the **TLS** tab on the right.
+3. Tick **Enable TLS (HTTPS)**. A confirm dialog shows up -- choose **Yes**.
 
-**Client side.** Because the cert is self-signed, your MCP client has to
-either:
-- **Pin the fingerprint** -- `TLS` tab -> **Copy fingerprint** -> paste into
-  the client's cert-pinning config. Most agent clients (cline, continue.dev,
-  local Python/Node agents) can accept a fingerprint.
-- **Trust the cert** -- import `~/.burp-mcp/server.p12` (or export the
-  public cert with `openssl pkcs12 -in server.p12 -nokeys`) into your OS or
-  client trust store.
-- **Disable verification** -- fine for curl debugging (`curl --insecure`),
-  not fine for a long-running agent on a real network.
+What happens under the hood on this first tick:
 
-**Regenerating** on the TLS tab replaces the keypair and restarts the
-server. Any client pinning the old fingerprint needs to re-pin.
+- `keytool` (from the JDK Burp runs on) generates a 2048-bit RSA key-pair.
+- A SHA-256 self-signed certificate is issued for 5 years with SANs
+  `DNS:localhost`, `IP:127.0.0.1`, and every local non-loopback IPv4 address.
+- The keystore is written to `$HOME/.burp-mcp/server.p12` (0600 on POSIX)
+  with a random password at `$HOME/.burp-mcp/server.p12.pass`.
+- The HTTP server restarts as **HTTPS on the same port**. The **Endpoint**
+  row in **Status** now shows `https://...`.
 
-**Debug curl:**
+### 2. Grab the certificate fingerprint
+
+On the **TLS** tab you'll see:
+
+```
+Keystore:     /home/you/.burp-mcp/server.p12
+Fingerprint:  AB:CD:12:34:...:EF   (64 hex pairs, colon-separated)
+```
+
+Click **Copy fingerprint** -- that string is the SHA-256 digest of the DER
+encoding of the server certificate. That's what clients need to pin.
+
+### 3. Prove it works from inside Burp
+
+Still on the **Bind & Auth** tab:
+
+1. Click **Test /healthz** -- should go green with `OK in Xms -- body: ok`.
+2. Click **Test /mcp (auth)** -- should go green with `HTTP 200 in Xms`.
+
+Both buttons automatically speak HTTPS and trust the self-signed cert
+(they're in-process self-tests, not real clients).
+
+### 4. Point an MCP client at it
+
+Three options, pick whichever your client supports.
+
+**Option A - pin the fingerprint** (cleanest for agents that can):
+
+Copy the fingerprint from step 2 into the client's TLS-pinning config.
+For example, a Python MCP client using `httpx` with cert fingerprint
+pinning via `urllib3` or a custom `ssl.SSLContext`. For agents that only
+accept a CA bundle, use Option B.
+
+**Option B - export the public cert and trust it**:
+
+```bash
+# export the public certificate to PEM (no private key)
+cd ~/.burp-mcp
+PASS=$(cat server.p12.pass)
+keytool -export -alias burp-mcp -storetype PKCS12 \
+  -keystore server.p12 -storepass "$PASS" -rfc > burp-mcp.crt
+
+# tell the client about it, e.g.
+export SSL_CERT_FILE=/home/you/.burp-mcp/burp-mcp.crt
+# or system-wide on Debian/Kali:
+sudo cp burp-mcp.crt /usr/local/share/ca-certificates/burp-mcp.crt
+sudo update-ca-certificates
+```
+
+Now any client that reads `SSL_CERT_FILE` or the system trust store
+accepts the cert.
+
+**Option C - disable verification** (debugging only, not for a long-running
+agent on a real LAN):
 
 ```bash
 curl --insecure https://127.0.0.1:8900/healthz
+# -> ok
 curl --insecure -X POST https://127.0.0.1:8900/mcp \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <paste token>" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
+
+### 5. When something goes wrong
+
+- **Client errors "self-signed certificate" or "unable to get local issuer"**
+  -> client is not trusting the cert. Use Option B or pin per Option A.
+- **Client errors "hostname mismatch"** -> you're connecting to a hostname
+  (or LAN IP) that isn't in the cert's SANs. Click **Regenerate keystore**
+  on the TLS tab: it re-runs keytool and re-adds every current local IPv4
+  address as a SAN. Any client that pinned the old fingerprint needs to
+  re-pin.
+- **Burp Output says `keytool not found under java.home=...`** -> Burp's
+  bundled JRE lacks `bin/keytool`. Install a full JDK and point Burp at it,
+  or run Burp with `-Dburp.java.home=/path/to/full/jdk`.
+- **"Test /mcp (auth)" still returns 401 after enabling TLS** -> the TLS
+  change has nothing to do with auth. Check the **presented_prefix** vs
+  **expected_prefix** in the live log; that's the usual client-side token
+  copy-paste mishap.
+
+### 6. Rotating the certificate
+
+Click **Regenerate keystore** on the TLS tab -> confirm. keytool reissues
+the cert with the **current** set of local IPs as SANs and the server
+restarts automatically. Any client pinning the old fingerprint needs its
+pin updated.
 
 ## Opening the firewall (Windows, bind 0.0.0.0)
 

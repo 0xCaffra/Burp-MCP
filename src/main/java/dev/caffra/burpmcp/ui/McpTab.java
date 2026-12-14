@@ -30,6 +30,7 @@ import java.awt.Toolkit;
 import java.awt.datatransfer.StringSelection;
 import java.nio.file.Path;
 import java.security.cert.X509Certificate;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -57,7 +58,7 @@ public final class McpTab {
 
     private final JSplitPane root;
     private final String token;
-    private final Consumer<String>  rebindCallback;
+    private final BiConsumer<String, Integer> rebindCallback;
     private final Consumer<Boolean> authCallback;
     private final Consumer<Boolean> serverCallback;
     private final Consumer<Boolean> tlsCallback;
@@ -79,6 +80,7 @@ public final class McpTab {
     private final JLabel     serverWarning = new JLabel(" ");
     private final JComboBox<String> hostCombo = new JComboBox<>(new String[]{LOCAL, ANYONE, CUSTOM});
     private final JTextField customHostField = new JTextField();
+    private final JTextField portField       = new JTextField();
     private final JCheckBox  authToggle     = new JCheckBox("Require bearer token");
     private final JCheckBox  serverToggle   = new JCheckBox("Server ON");
     private final JCheckBox  snippetReveal  = new JCheckBox("show token in snippet");
@@ -94,7 +96,7 @@ public final class McpTab {
 
     public McpTab(Config config, String token, ToolRegistry registry, Path tokenFile,
                   Path logFile, BurpMcpLogger logger,
-                  Consumer<String> rebindCallback,
+                  BiConsumer<String, Integer> rebindCallback,
                   Consumer<Boolean> authCallback,
                   Consumer<Boolean> serverCallback,
                   Consumer<Boolean> tlsCallback,
@@ -417,6 +419,11 @@ public final class McpTab {
         p.add(gap(4));
         p.add(labeledRow("Custom", customHostField));
 
+        portField.setFont(mono(12));
+        portField.setToolTipText("TCP port the MCP server listens on (1..65535). Default 8900.");
+        p.add(gap(4));
+        p.add(labeledRow("Port", portField));
+
         applyBindBtn.addActionListener(e -> applyBind());
         testHealthzBtn.setToolTipText("Fetch /healthz (no auth) against the current bind. "
                 + "If this fails for 0.0.0.0, Windows Firewall is almost certainly the cause.");
@@ -557,6 +564,32 @@ public final class McpTab {
                     "Burp-MCP", JOptionPane.ERROR_MESSAGE);
             return;
         }
+
+        int port;
+        try {
+            port = Integer.parseInt(portField.getText().trim());
+        } catch (NumberFormatException nfe) {
+            JOptionPane.showMessageDialog(root,
+                    "Port must be a number between 1 and 65535.",
+                    "Burp-MCP", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        if (port < 1 || port > 65535) {
+            JOptionPane.showMessageDialog(root,
+                    "Port " + port + " is out of range (1..65535).",
+                    "Burp-MCP", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        if (port < 1024 && currentConfig != null && port != currentConfig.port()) {
+            int ans = JOptionPane.showConfirmDialog(root,
+                    "Port " + port + " is privileged (< 1024) and usually requires elevated\n"
+                            + "privileges or a setcap grant on Linux. Burp must have permission\n"
+                            + "to bind it or the restart will fail.\n\n"
+                            + "Continue?",
+                    "Privileged port?",
+                    JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (ans != JOptionPane.YES_OPTION) return;
+        }
         if ("0.0.0.0".equals(host)) {
             int ans = JOptionPane.showConfirmDialog(root,
                     "Binding to 0.0.0.0 exposes the MCP endpoint on every network interface.\n\n"
@@ -570,11 +603,11 @@ public final class McpTab {
             if (ans != JOptionPane.YES_OPTION) return;
         }
         try {
-            rebindCallback.accept(host);
+            rebindCallback.accept(host, port);
         } catch (RuntimeException e) {
             JOptionPane.showMessageDialog(root,
                     "Rebind failed: " + e.getMessage()
-                            + "\nServer was reverted to the previous host.",
+                            + "\nServer was reverted to the previous bind.",
                     "Burp-MCP", JOptionPane.ERROR_MESSAGE);
         }
     }
@@ -602,6 +635,7 @@ public final class McpTab {
         hostCombo.setSelectedItem(hostToOption(config.host()));
         customHostField.setText(CUSTOM.equals(hostToOption(config.host())) ? config.host() : "");
         customHostField.setEnabled(CUSTOM.equals(hostToOption(config.host())));
+        portField.setText(String.valueOf(config.port()));
 
         snippetArea.setText(clientConfig(config, token, snippetReveal.isSelected()));
         snippetArea.setCaretPosition(0);

@@ -93,7 +93,7 @@ public final class BurpMcpExtension implements BurpExtension {
 
         uiTab = new McpTab(config, token, registry, TokenStore.tokenFile(home),
                 log.logFile(), log,
-                this::rebindTo, this::setAuthRequired, this::setServerEnabled,
+                this::setBindAndPort, this::setAuthRequired, this::setServerEnabled,
                 this::setTlsEnabled, this::regenerateKeystore,
                 this::certFingerprintOrNull);
         api.userInterface().registerSuiteTab("Burp-MCP", uiTab.component());
@@ -101,25 +101,31 @@ public final class BurpMcpExtension implements BurpExtension {
         api.extension().registerUnloadingHandler(this::shutdown);
     }
 
-    public void rebindTo(String newHost) {
+    /** Apply a new bind (host + port) atomically. Restarts the server with the
+     *  new values; on failure rolls back to the previous bind. */
+    public void setBindAndPort(String newHost, int newPort) {
         synchronized (lifecycleLock) {
             if (newHost == null || newHost.isBlank()) {
                 throw new IllegalArgumentException("host cannot be blank");
             }
-            if (newHost.equals(config.host())) {
-                log.info("[rebind] bind host unchanged (" + newHost + ")");
+            if (newPort <= 0 || newPort > 65535) {
+                throw new IllegalArgumentException("port must be 1..65535 (got " + newPort + ")");
+            }
+            if (newHost.equals(config.host()) && newPort == config.port()) {
+                log.info("[rebind] host/port unchanged (" + newHost + ":" + newPort + ")");
                 return;
             }
             if (!config.serverEnabled()) {
-                this.config = config.withHost(newHost);
+                this.config = config.withHost(newHost).withPort(newPort);
                 this.config.save(home, burpLog);
-                log.info("[rebind] server disabled; recorded new host=" + newHost + " for next start");
+                log.info("[rebind] server disabled; recorded " + newHost + ":" + newPort + " for next start");
                 if (uiTab != null) uiTab.onConfigChange(config);
                 return;
             }
-            log.info("[rebind] " + config.host() + " -> " + newHost);
-            Config next = config.withHost(newHost);
-            String oldHost = server == null ? "127.0.0.1" : server.bindHost();
+            String prev = config.host() + ":" + config.port();
+            log.info("[rebind] " + prev + " -> " + newHost + ":" + newPort);
+            Config next = config.withHost(newHost).withPort(newPort);
+            Config previous = config;
             if (server != null) server.stop();
 
             try {
@@ -129,9 +135,10 @@ public final class BurpMcpExtension implements BurpExtension {
                 if (uiTab != null) uiTab.onConfigChange(next);
                 log.info("[rebind] applied; now listening on " + next.endpoint());
             } catch (Exception e) {
-                log.error("[rebind] to " + newHost + " failed: " + e + "; reverting to " + oldHost);
+                log.error("[rebind] to " + newHost + ":" + newPort + " failed: " + e
+                        + "; reverting to " + prev);
                 try {
-                    this.config = config.withHost(oldHost);
+                    this.config = previous;
                     startServer();
                 } catch (Exception rollback) {
                     log.error("[rebind] rollback also failed: " + rollback);
